@@ -24,7 +24,7 @@ while (w.currentRoom.serial < N) {
 console.log(Object.entries(t).sort((a, b) => b[1] - a[1]).map(([n, s]) => `${n} ${((100 * s) / total).toFixed(0)}%`).join('  '));
 console.log(`plain tunnel ${((100 * plain) / total).toFixed(1)}% of the time; longest spell ${worst.toFixed(0)} s`);
 console.log('longest stay in one room: ' + Object.entries(longest).sort((a, b) => b[1] - a[1]).map(([n, v]) => `${n} ${v.toFixed(0)} s`).join('  '));
-const STAY = 130;
+const STAY = 220; // at a walk
 if (Math.max(...Object.values(longest)) > STAY) { console.log(`FAIL: more than ${STAY} s in one room`); process.exit(1); }
-const LIMIT = 25;
+const LIMIT = 40; // at a walk
 if (worst > LIMIT) { console.log(`FAIL: a plain spell longer than ${LIMIT} s`); process.exit(1); }

@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { World } from './world.js';
-import { FAR, skyMaterial, compositeMaterial } from './materials.js';
+import { FAR, skyMaterial, compositeMaterial, lightUniforms, stoneMaterial, birdMaterial, beamMaterial } from './materials.js';
 import { wobble, clamp } from './rng.js';
 import { Sound } from './sound.js';
+import { AHEAD } from './walk.js';
 
 const params = new URLSearchParams(location.search);
 const canvas = document.getElementById('c');
@@ -26,7 +27,7 @@ renderer.getContext().getExtension('EXT_color_buffer_half_float');
 
 const shared = { uTime: { value: 0 }, uProj: { value: 800 } };
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(70, 1, 0.4, FAR);
+const camera = new THREE.PerspectiveCamera(70, 1, 0.25, FAR);
 camera.rotation.order = 'YXZ';
 
 const skyMat = skyMaterial(shared);
@@ -37,7 +38,10 @@ sky.renderOrder = -1000;
 scene.add(sky);
 
 const seed = params.has('seed') ? parseInt(params.get('seed'), 10) : (Date.now() ^ (Math.random() * 1e9)) >>> 0;
-const world = new World(scene, shared, seed, { only: params.get('only'), startX: params.has('x') ? parseFloat(params.get('x')) : null });
+// stills and skips step through time in one go, so they build in place
+const inPlace = params.has('sheet') || params.has('skip');
+const worker = inPlace ? null : new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+const world = new World(scene, shared, seed, { renderer, worker, only: params.get('only'), startX: params.has('x') ? parseFloat(params.get('x')) : null });
 
 // ---- render targets and the ink pass
 let rt = null;
@@ -74,11 +78,26 @@ function resize(fw, fh) {
 window.addEventListener('resize', () => resize());
 resize();
 
+// Every shader is compiled behind the title, not when its first bird flies in.
+// The materials are kept: a program with no users left is thrown away.
+{
+  const U = lightUniforms(shared), g = new THREE.BufferGeometry(), warm = new THREE.Group();
+  for (const [name, n] of [['position', 3], ['normal', 3], ['uv', 2], ['color', 4], ['aMat', 2], ['iC', 4], ['iPar', 4]]) g.setAttribute(name, new THREE.BufferAttribute(new Float32Array(3 * n), n));
+  for (const m of [stoneMaterial(U), stoneMaterial(U, true), birdMaterial({ uCam: U.uCam, uFog: U.uFog, uTime: shared.uTime }), beamMaterial(U)]) { const q = new THREE.Mesh(g, m); q.frustumCulled = false; warm.add(q); }
+  scene.add(warm);
+  renderer.setRenderTarget(rt);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  renderer.render(post, postCam);
+  scene.remove(warm);
+}
+
 // ---- the traveller's gaze
 const gaze = { yaw: 0, pitch: 0, roll: 0, userYaw: 0, userPitch: 0, tYaw: 0, tPitch: 0, idle: 99, init: false };
 let speedScale = params.has('still') ? 0 : 1;
 let paused = false;
 const sound = new Sound();
+world.onStep = (s) => sound.step(s);
 
 function pointer(x, y) {
   gaze.tYaw = -(x / window.innerWidth - 0.5) * 1.9;
@@ -114,7 +133,7 @@ function step(dt) {
   shared.uTime.value = simTime % 10000;
   world.update(dt, paused ? 0 : speedScale);
   world.pos(world.u, P);
-  world.pos(world.advance(world.u, 44), A);
+  world.pos(world.advance(world.u, AHEAD), A);
   const at = world.attr(world.u);
   const dx = A.x - P.x, dy = A.y - P.y, dz = A.z - P.z;
   let yawT = gaze.yaw, pitchT = 0;
@@ -127,15 +146,15 @@ function step(dt) {
   gaze.userYaw += (gaze.tYaw * k - gaze.userYaw) * Math.min(1, dt * 1.6);
   gaze.userPitch += (gaze.tPitch * k - gaze.userPitch) * Math.min(1, dt * 1.6);
   const yawGoal = yawT + at.yaw + wobble(simTime, 1) * 0.55 * at.wander + gaze.userYaw;
-  const pitchGoal = clamp(pitchT * 0.75 + at.pitch + (wobble(simTime, 2) * 0.22 + 0.07) * at.wander + gaze.userPitch, -1.45, 1.45);
+  const pitchGoal = clamp(pitchT * 0.75 + at.pitch + (wobble(simTime, 2) * 0.22 + 0.07) * at.wander - 0.13 * at.rough + gaze.userPitch, -1.45, 1.45);
   if (!gaze.init) { gaze.yaw = yawGoal; gaze.pitch = pitchGoal; gaze.init = true; }
-  const f = 1 - Math.exp(-dt * 1.15);
+  const f = 1 - Math.exp(-dt * 1.5);
   const dyaw = angDiff(yawGoal, gaze.yaw) * f;
   gaze.yaw += dyaw;
   gaze.pitch += (pitchGoal - gaze.pitch) * f;
   const rollGoal = clamp((-dyaw / Math.max(dt, 1e-3)) * 0.06, -0.03, 0.03);
   gaze.roll += (rollGoal - gaze.roll) * Math.min(1, dt * 1.5);
-  camera.rotation.set(gaze.pitch, gaze.yaw, gaze.roll);
+  camera.rotation.set(gaze.pitch, gaze.yaw, gaze.roll + 0.0022 * (1 + at.rough) * world.gait * Math.sin(Math.PI * world.stride));
   camera.updateMatrixWorld();
 }
 
@@ -183,7 +202,7 @@ function frame(now) {
   renderer.render(scene, camera);
   renderer.setRenderTarget(null);
   renderer.render(post, postCam);
-  sound.update(dt, world.currentRoom, world.speed);
+  sound.update(dt, world.attr(world.u), world.speed);
 
   frames++;
   fpsT += dt;
@@ -202,7 +221,7 @@ function frame(now) {
         sound.__an.getFloatTimeDomainData(d);
         let e = 0;
         for (const v of d) e += v * v;
-        console.log(`SND state ${sound.ctx.state} t ${sound.ctx.currentTime.toFixed(1)} rms ${Math.sqrt(e / d.length).toFixed(4)}`);
+        console.log(`SND state ${sound.ctx.state} t ${sound.ctx.currentTime.toFixed(1)} rms ${Math.sqrt(e / d.length).toFixed(4)} steps ${sound.steps} size ${sound.at.size.toFixed(0)} open ${sound.at.open.toFixed(2)} tail ${sound.tail.toFixed(1)}`);
       }
     }
     if (params.has('fps')) console.log(`FPS worst frame ${(worstDt * 1000).toFixed(0)} ms`);
@@ -259,8 +278,11 @@ if (params.has('sheet')) {
     ctx.fillText(`${Math.round(tt)}s ${world.currentRoom.name} #${world.currentRoom.serial}`, x + 3, y + 12);
   });
   veil.style.display = 'none';
-} else requestAnimationFrame((t) => { last = t; frame(t); });
-requestAnimationFrame(() => veil.classList.add('gone'));
+  veil.classList.add('gone');
+} else {
+  await world.ready;
+  requestAnimationFrame((t) => { last = t; frame(t); veil.classList.add('gone'); });
+}
 if (params.has('log')) logEl.classList.add('on');
 if (params.has('nt')) veil.style.display = 'none';
 window.__babel = { world, renderer, camera, seed };

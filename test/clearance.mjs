@@ -6,7 +6,7 @@ import { World, Room } from '../src/world.js';
 const seed = parseInt(process.argv[2] || '1');
 const N = parseInt(process.argv[3] || '40');
 const only = process.argv[4] || null;
-const LIMIT = 1.2; // metres; the nearest things are parapets on steep stairs
+const LIMIT = 0.45; // metres; the nearest things are the posts of parapets the walker looks over
 const results = [];
 
 function ptTri(p, a, b, c) {
@@ -48,10 +48,7 @@ Room.prototype.finalize = function (shared) {
   const P = this.g.p, I = this.g.i, W = this.ways;
   // sample the path
   const S = [];
-  for (let k = 0; k < W.length - 1; k++) {
-    const a = W[k].p, b = W[k + 1].p, d = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), n = Math.max(1, Math.ceil(d / 2));
-    for (let i = 0; i < n; i++) { const t = i / n; S.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]); }
-  }
+  for (let k = 0; k < this.steps.length; k += 4) { const s = this.steps[k]; S.push([s.x, s.y + 1.68, s.z]); }
   const R = 4;
   let min = 1e9, at = null, tri = null;
   // bucket samples along z for speed

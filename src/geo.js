@@ -1,8 +1,6 @@
 // Geometry builder: everything in a room is pushed into one of these and
 // drawn in a single call. Units are metres. UVs are in metres too, so the
 // masonry drawn by the shader keeps its true size on every surface.
-import * as THREE from 'three';
-
 export const MAT = {
   MASONRY: 0,
   SMOOTH: 1,
@@ -43,6 +41,7 @@ export class Geo {
     this.c = [];
     this.m = [];
     this.i = [];
+    this.loose = []; // index ranges of single stones
     this.nv = 0;
     this.M = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
     this.stack = [];
@@ -50,7 +49,9 @@ export class Geo {
 
   // ---- transform stack (rotations and translations only) ----
   push() {
-    this.stack.push(this.M.slice());
+    // the frame below keeps its own array: whoever holds it must not see ours change
+    this.stack.push(this.M);
+    this.M = this.M.slice();
     return this;
   }
   pop() {
@@ -282,7 +283,7 @@ export class Geo {
   // Extrude a profile (points [px,py], counter-clockwise when looking along
   // the direction of travel) along a polyline. Faces point inward (a tunnel)
   // unless outward is set.
-  sweep(profile, pts, col, mat = 0, aux = 0, outward = false) {
+  sweep(profile, pts, col, mat = 0, aux = 0, outward = false, gone = null) {
     const n = pts.length;
     const rights = [];
     for (let k = 0; k < n; k++) {
@@ -315,6 +316,7 @@ export class Geo {
     for (let k = 0; k < n - 1; k++) {
       const sl = Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1], pts[k + 1][2] - pts[k][2]);
       for (let j = 0; j < profile.length - 1; j++) {
+        if (gone && gone(j, s + sl / 2)) continue;
         const A0 = P(k, j), B0 = P(k, j + 1), A1 = P(k + 1, j), B1 = P(k + 1, j + 1);
         if (outward) this.quad(A0, A1, B1, B0, col, mat, aux, [s, plen[j], s + sl, plen[j], s + sl, plen[j + 1], s, plen[j + 1]]);
         else this.quad(A1, A0, B0, B1, col, mat, aux, [s + sl, plen[j], s, plen[j], s, plen[j + 1], s + sl, plen[j + 1]]);
@@ -324,6 +326,7 @@ export class Geo {
   }
 
   // Lumpy low-poly blob (tree crowns, boulders).
+  // Foliage is shaded as one round mass; the shader cuts the leaves.
   blob(cx, cy, cz, rx, ry, rz, col, mat, aux, rng, detail = 1) {
     let V = ICO.v.map((p) => p.slice());
     let F = ICO.f;
@@ -350,8 +353,69 @@ export class Geo {
       return [cx + p[0] * rx * k, cy + p[1] * ry * k, cz + p[2] * rz * k];
     });
     for (const f of F) {
+      if (mat === MAT.FOLIAGE) {
+        const id = f.map((q) => { const w = W[q], n = V[q]; return this._v(w[0], w[1], w[2], n[0], n[1], n[2], w[0], w[1], col, mat, 1); });
+        this.i.push(id[0], id[1], id[2]);
+        continue;
+      }
       const sh = 0.85 + rng.f() * 0.3;
       this.tri(W[f[0]], W[f[1]], W[f[2]], [col[0] * sh, col[1] * sh, col[2] * sh], mat, aux);
+    }
+  }
+
+  // A square timber, bar or branch between two points, tapering from half-width
+  // t0 to t1. The grain runs along it.
+  beam(a, b, t0, col, mat = MAT.WOOD, t1 = t0, caps = false) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], len = Math.hypot(dx, dy, dz);
+    if (len < 1e-3) return;
+    const d = [dx / len, dy / len, dz / len];
+    let u = Math.abs(d[1]) > 0.9 ? [1, 0, 0] : [d[2], 0, -d[0]];
+    const k = u[0] * d[0] + u[1] * d[1] + u[2] * d[2];
+    u = [u[0] - k * d[0], u[1] - k * d[1], u[2] - k * d[2]];
+    const ul = Math.hypot(u[0], u[1], u[2]);
+    u = [u[0] / ul, u[1] / ul, u[2] / ul];
+    const v = [d[1] * u[2] - d[2] * u[1], d[2] * u[0] - d[0] * u[2], d[0] * u[1] - d[1] * u[0]];
+    const C = [[1, 1], [-1, 1], [-1, -1], [1, -1]];
+    const P = (o, t, c) => [o[0] + (u[0] * c[0] + v[0] * c[1]) * t, o[1] + (u[1] * c[0] + v[1] * c[1]) * t, o[2] + (u[2] * c[0] + v[2] * c[1]) * t];
+    for (let i = 0; i < 4; i++) {
+      const c0 = C[i], c1 = C[(i + 1) % 4], w = i * 0.11;
+      this.quad(P(a, t0, c0), P(a, t0, c1), P(b, t1, c1), P(b, t1, c0), col, mat, 0, [0, w, 0, w + 0.1, len, w + 0.1, len, w]);
+    }
+    if (caps) {
+      this.quad(P(b, t1, C[0]), P(b, t1, C[1]), P(b, t1, C[2]), P(b, t1, C[3]), col, mat);
+      this.quad(P(a, t0, C[3]), P(a, t0, C[2]), P(a, t0, C[1]), P(a, t0, C[0]), col, mat);
+    }
+  }
+
+  // A broken block: a box whose corners have been knocked about.
+  chunk(x, y, z, sx, sy, sz, col, rng, mat = MAT.SMOOTH, aux = 0, rough = 0.3) {
+    const from = this.i.length;
+    this.push();
+    this.translate(x, y, z);
+    this.rotY(rng.r(0, 6.28));
+    this.rotX(rng.r(-0.5, 0.5));
+    this.rotZ(rng.r(-0.5, 0.5));
+    const V = [];
+    for (const a of [-0.5, 0.5]) for (const b of [-0.5, 0.5]) for (const c of [-0.5, 0.5]) {
+      V.push([a * sx * (1 - rng.f() * rough), b * sy * (1 - rng.f() * rough), c * sz * (1 - rng.f() * rough)]);
+    }
+    for (const f of [[5, 4, 6, 7], [0, 1, 3, 2], [1, 5, 7, 3], [4, 0, 2, 6], [3, 7, 6, 2], [0, 4, 5, 1]]) this.quad(V[f[0]], V[f[1]], V[f[2]], V[f[3]], col, mat, aux);
+    this.pop();
+    this.loose.push([from, this.i.length]); // a stone nobody would miss, see walk.js
+  }
+
+  // Turned stone: profile [[radius, y], ...] from the bottom up. flute cuts
+  // every second facet edge inward by that fraction of the radius.
+  lathe(cx, cz, prof, seg, col, mat = 0, aux = 0, flute = 0) {
+    for (let j = 0; j < prof.length - 1; j++) {
+      const [r0, y0] = prof[j], [r1, y1] = prof[j + 1], ra = Math.max(r0, r1);
+      for (let k = 0; k < seg; k++) {
+        const t0 = (k / seg) * Math.PI * 2, t1 = ((k + 1) / seg) * Math.PI * 2;
+        const f0 = k % 2 ? 1 - flute : 1, f1 = (k + 1) % 2 ? 1 - flute : 1;
+        const c0 = Math.cos(t0), s0 = Math.sin(t0), c1 = Math.cos(t1), s1 = Math.sin(t1);
+        this.quad([cx + r0 * f1 * c1, y0, cz + r0 * f1 * s1], [cx + r0 * f0 * c0, y0, cz + r0 * f0 * s0], [cx + r1 * f0 * c0, y1, cz + r1 * f0 * s0], [cx + r1 * f1 * c1, y1, cz + r1 * f1 * s1],
+          col, mat, aux, [t1 * ra, y0, t0 * ra, y0, t0 * ra, y1, t1 * ra, y1]);
+      }
     }
   }
 
@@ -371,15 +435,59 @@ export class Geo {
     for (let k = fromI; k < ni; k += 3) this.i.push(this.i[k] + off, this.i[k + 2] + off, this.i[k + 1] + off);
   }
 
-  build() {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(this.p), 3));
-    g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(this.n), 3));
-    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(this.u), 2));
-    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(this.c), 3));
-    g.setAttribute('aMat', new THREE.BufferAttribute(new Float32Array(this.m), 2));
-    g.setIndex(new THREE.BufferAttribute(new Uint32Array(this.i), 1));
+  // Cut into compact pieces, each a stretch of the room small enough to bring in
+  // within a frame and to leave undrawn when it is out of view.
+  pack(max = 20000) {
+    const { p, n, u, c, m, i: I } = this, nt = I.length / 3;
+    const C = new Float32Array(nt * 3), order = new Uint32Array(nt), out = [];
+    for (let t = 0; t < nt; t++) {
+      order[t] = t;
+      for (let k = 0; k < 3; k++) C[t * 3 + k] = (p[I[t * 3] * 3 + k] + p[I[t * 3 + 1] * 3 + k] + p[I[t * 3 + 2] * 3 + k]) / 3;
+    }
+    const slot = new Int32Array(this.nv).fill(-1);
+    const byte = (v) => Math.max(-127, Math.min(127, Math.round(v * 127)));
+    const emit = (a, b) => {
+      const idx = new Uint16Array((b - a) * 3), used = [];
+      for (let q = a; q < b; q++) for (let k = 0; k < 3; k++) {
+        const v = I[order[q] * 3 + k];
+        if (slot[v] < 0) { slot[v] = used.length; used.push(v); }
+        idx[(q - a) * 3 + k] = slot[v];
+      }
+      const N = used.length, o = { p: new Float32Array(N * 3), n: new Int8Array(N * 4), u: new Float32Array(N * 2), c: new Uint8Array(N * 4), m: new Float32Array(N * 2), i: idx, s: null };
+      const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+      for (let q = 0; q < N; q++) {
+        const v = used[q];
+        slot[v] = -1;
+        for (let k = 0; k < 3; k++) {
+          const w = p[v * 3 + k];
+          o.p[q * 3 + k] = w;
+          if (w < lo[k]) lo[k] = w;
+          if (w > hi[k]) hi[k] = w;
+          o.n[q * 4 + k] = byte(n[v * 3 + k]);
+          o.c[q * 4 + k] = Math.max(0, Math.min(255, Math.round(c[v * 3 + k] * 255)));
+        }
+        o.u[q * 2] = u[v * 2]; o.u[q * 2 + 1] = u[v * 2 + 1];
+        o.m[q * 2] = m[v * 2]; o.m[q * 2 + 1] = m[v * 2 + 1];
+      }
+      o.s = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2 + 0.5];
+      out.push(o);
+    };
+    const split = (a, b) => {
+      if (b - a <= max) { if (b > a) emit(a, b); return; }
+      const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+      for (let q = a; q < b; q++) for (let k = 0; k < 3; k++) { const w = C[order[q] * 3 + k]; if (w < lo[k]) lo[k] = w; if (w > hi[k]) hi[k] = w; }
+      const e = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]], ax = e[0] > e[1] && e[0] > e[2] ? 0 : e[1] > e[2] ? 1 : 2;
+      // a mean, so that a few far-off faces do not make a cut that parts nothing
+      let sum = 0;
+      for (let q = a; q < b; q++) sum += C[order[q] * 3 + ax];
+      const mid = sum / (b - a);
+      let x = a, y = b - 1;
+      while (x <= y) { if (C[order[x] * 3 + ax] < mid) x++; else { const h = order[x]; order[x] = order[y]; order[y--] = h; } }
+      if (x === a || x === b) x = (a + b) >> 1;
+      split(a, x); split(x, b);
+    };
+    split(0, nt);
     this.p = this.n = this.u = this.c = this.m = this.i = null;
-    return g;
+    return out;
   }
 }

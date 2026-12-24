@@ -4,7 +4,6 @@
 import * as THREE from 'three';
 
 export const NPL = 8;
-export const NSP = 3;
 export const FAR = 30000;
 
 const NOISE = /* glsl */ `
@@ -17,32 +16,41 @@ float fbm(vec2 p){ float a=.5, s=0.; for(int i=0;i<5;i++){ s+=a*vnoise(p); p=p*2
 const LIGHT_UNIFORMS = /* glsl */ `
 uniform vec3 uCam; uniform vec4 uFog; uniform vec3 uAmbS; uniform vec3 uAmbG; uniform vec3 uKeyDir; uniform vec3 uKeyCol;
 uniform vec4 uPL[${NPL}]; uniform vec3 uPLc[${NPL}];
-uniform vec4 uSpA[${NSP}]; uniform vec4 uSpD[${NSP}]; uniform vec3 uSpC[${NSP}];
-uniform float uTime; uniform float uSeed; uniform vec3 uFogUp; uniform vec3 uFogDn; uniform vec2 uSea; uniform vec3 uSeaCol;
+uniform mat4 uShM; uniform vec4 uShP; uniform float uMir; uniform highp sampler2DShadow uSh;
+uniform float uTime; uniform float uSeed; uniform vec3 uFogUp; uniform vec3 uFogDn; uniform vec3 uSea; uniform vec3 uSeaCol; uniform float uFogH;
 `;
 
 const LIGHT_FN = /* glsl */ `
-vec3 fogColor(vec3 P){ float dh=(P.y-uCam.y)/1100.; return uFog.rgb*mix(mix(vec3(1.),uFogUp,smoothstep(0.,1.,dh)),uFogDn,smoothstep(0.,1.,-dh)); }
+vec3 fogColor(vec3 P){ float dh=(P.y-uCam.y)/uFogH; return uFog.rgb*mix(mix(vec3(1.),uFogUp,smoothstep(0.,1.,dh)),uFogDn,smoothstep(0.,1.,-dh)); }
 vec4 haze(vec3 P, vec3 col){
   float dist=length(P-uCam);
   float fog=1.-exp(-dist*uFog.w);
   vec3 fc=fogColor(P);
-  float sea=uSea.y*(1.-smoothstep(uSea.x-320.,uSea.x+120.,P.y));
+  float sea=uSea.y*(1.-smoothstep(uSea.x-uSea.z,uSea.x+uSea.z*.375,P.y));
   fc=mix(fc,uSeaCol,sea); fog=max(fog,sea);
   return vec4(mix(col,fc,fog),fog);
 }
+// the sun, stopped by whatever stands in its way (uShP: on, texel in metres, texel in uv)
+float sunlit(vec3 P, vec3 N){
+  float nl=dot(N,uKeyDir);
+  if(nl<=0.) return 0.;
+  if(uShP.x<.5) return nl;
+  vec3 q=(uShM*vec4(P+N*uShP.y*(1.2+1.6*(1.-nl))+uKeyDir*uShP.y*.6,1.)).xyz;
+  if(min(min(q.x,q.y),min(1.-q.x,1.-q.y))<.002 || q.z>1.) return nl;
+  float t=uShP.z*.75, s=0.;
+  s+=texture(uSh,vec3(q.xy+vec2(-t,-t),q.z)); s+=texture(uSh,vec3(q.xy+vec2(t,-t),q.z));
+  s+=texture(uSh,vec3(q.xy+vec2(-t,t),q.z)); s+=texture(uSh,vec3(q.xy+vec2(t,t),q.z));
+  return nl*smoothstep(.2,.8,s*.25);
+}
 vec3 lighting(vec3 P, vec3 N){
+  // what lies under still water is lit like the thing it mirrors
+  if(P.y<uMir){ P.y=2.*uMir-P.y; N.y=-N.y; }
   vec3 light = mix(uAmbG,uAmbS,N.y*.5+.5);
-  light += uKeyCol*max(dot(N,uKeyDir),0.);
+  light += uKeyCol*sunlit(P,N);
   for(int i=0;i<${NPL};i++){
     float r=uPL[i].w;
     if(r>0.){ vec3 L=uPL[i].xyz-P; float d2=dot(L,L); float att=max(0.,1.-d2/(r*r)); att*=att;
       float nl=dot(N,L)*inversesqrt(d2+1e-4); light+=uPLc[i]*att*(max(nl,0.)*.8+.2); }
-  }
-  for(int i=0;i<${NSP};i++){
-    if(uSpD[i].w>0.){ vec3 rel=P-uSpA[i].xyz; float h=dot(rel,uSpD[i].xyz); float rr=length(rel-h*uSpD[i].xyz);
-      float R=uSpA[i].w+h*uSpD[i].w; float inb=(1.-smoothstep(R*.65,R,rr))*step(0.,h);
-      light+=uSpC[i]*inb*(max(dot(N,-uSpD[i].xyz),0.)*.85+.15); }
   }
   return light;
 }
@@ -87,10 +95,43 @@ float masonry(vec2 uv, vec2 cs, float jw, out float tone){
   return max(j.x,j.y)*fade;
 }
 
+// A surface broken into angular pieces of about s metres. x: metres to the nearest
+// open crack, y: metres to the edge of what has fallen, z: 1 where the piece still
+// holds. keep 0..1 is how much holds; above 1 nothing falls.
+float kink(vec2 p){ vec2 i=floor(p), f=p-i;
+  return mix(mix(hash21(i),hash21(i+vec2(1.,0.)),f.x), mix(hash21(i+vec2(0.,1.)),hash21(i+vec2(1.,1.)),f.x), f.y); }
+float holds(vec2 c, float keep){ return keep>1. ? 1. : step(vnoise(c*.33+13.)*.62+hash21(c+4.7)*.38, keep*.72); }
+vec3 fracture(vec2 uv, float s, float keep, float whole){
+  vec2 p=uv/s;
+  // the breaks kink every hand's breadth or so; they never curve
+  p+=(.3*(vec2(kink(uv*1.9),kink(uv*1.9+31.))-.5)+.11*(vec2(kink(uv*6.),kink(uv*6.+17.))-.5))/s;
+  vec2 n=floor(p), f=p-n, mg=vec2(0.), mr=vec2(0.); float md=9.;
+  for(int j=-1;j<=1;j++) for(int i=-1;i<=1;i++){
+    vec2 g=vec2(float(i),float(j)), c=n+g, r=g+.12+.76*vec2(hash21(c),hash21(c+57.3))-f; float d=dot(r,r);
+    if(d<md){ md=d; mr=r; mg=g; }
+  }
+  vec2 a=n+mg; float ha=holds(a,keep), ck=9., ed=9.;
+  for(int j=-1;j<=1;j++) for(int i=-1;i<=1;i++){
+    vec2 g=mg+vec2(float(i),float(j)), c=n+g;
+    if(i==0 && j==0) continue;
+    vec2 r=g+.12+.76*vec2(hash21(c),hash21(c+57.3))-f, e=r-mr;
+    float d=dot(.5*(mr+r),e*inversesqrt(dot(e,e)));
+    if(holds(c,keep)!=ha) ed=min(ed,d);
+    else if(hash21((a+c)*.5+91.)>whole) ck=min(ck,d);
+  }
+  return vec3(ck*s,ed*s,ha);
+}
+
 void main(){
   int m=int(vM.x+.5);
   vec3 alb=vC; vec3 emis=vec3(0.);
   vec3 N=normalize(vN);
+  if(m==4 && vM.y>.5){
+    // leaves: the round mass is cut into sprays, coarser as it recedes
+    float lz=max(1.,exp2(floor(log2(max(vZ,1.)/22.))));
+    float lf=vnoise(vec2(vP.x+vP.z*.7,vP.y+vP.z*.35)*3.4/lz)*.6+vnoise(vec2(vP.z-vP.x*.5,vP.y*1.2-vP.x*.3)*6.1/lz)*.4;
+    if(lf<.4) discard;
+  }
   float wall=1.-abs(N.y);
   vec2 fw=fwidth(vUv);
   float mpp=max(fw.x,fw.y);
@@ -104,7 +145,36 @@ void main(){
     alb*=1.-.5*j1; alb*=1.-.4*j2;
     float wth=vnoise(vUv*.03)*.6+vnoise(vUv*.19)*.4;
     alb*=.74+.5*wth;
-    alb*=1.-wall*.28*smoothstep(.5,.9,vnoise(vec2(vUv.x*.5, vUv.y*.025)));
+    // rain has run down it for a very long time
+    alb*=1.-wall*.42*smoothstep(.48,.85,vnoise(vec2(vUv.x*.5, vUv.y*.025)));
+    float near=1.-smoothstep(.07,.3,mpp);
+    // what is left of the plaster: it let go piece by piece along its own cracks
+    float zone=smoothstep(.44,.6,vnoise(vUv*vec2(.042,.055)+uSeed*3.1+31.))*wall;
+    if(wall>.6 && zone>.02){
+      // too far off to see an edge, only roughly where it holds
+      vec3 fr=near>.01 ? fracture(vUv,1.7,zone,.5) : vec3(9.,9.,1.-smoothstep(-.12,.12,vnoise(vUv*.194+13.)*.62+.19-zone*.72));
+      float ed=mpp*.9+.004;
+      vec3 pc=mix(vC,vec3(dot(vC,vec3(.34))),.35)*1.12+.045;
+      pc*=.8+.3*vnoise(vUv*.22+9.)+.08*vnoise(vUv*2.3);
+      pc*=1.-.34*smoothstep(.5,.85,vnoise(vec2(vUv.x*.6, vUv.y*.03)+5.));
+      // hairlines in what still holds, and the broken lip round it
+      pc*=1.-.5*near*(1.-smoothstep(.006,.012+ed,fr.x));
+      pc=mix(pc,pc*1.22,near*(1.-smoothstep(.05,.06+ed,fr.y)));
+      // the stone behind sits back in the shade of that lip
+      vec3 st=alb*(1.-.42*(1.-smoothstep(.02,.2,fr.y))*near);
+      alb=mix(st,pc,fr.z);
+      alb*=1.-.8*near*(1.-smoothstep(.008,.014+ed,fr.y));
+    }
+    // the building has settled: long breaks, straight from corner to corner
+    float cz=smoothstep(.5,.62,vnoise(vUv*.04+60.+uSeed));
+    if(cz>.01 && near>.01){
+      vec3 bk=fracture(vUv+vec2(3.,11.),5.5,2.,.64);
+      float cwid=.05*cz*vnoise(vUv*.9+70.);
+      alb*=1.-.82*near*smoothstep(0.,.012,cwid)*(1.-smoothstep(cwid*.6,cwid+mpp*.9,bk.x));
+    }
+    // moss where water stands
+    float ms2=smoothstep(.55,.8,vnoise(vP.xz*.16+3.)*.6+vnoise(vP.xz*.9)*.4)*smoothstep(.5,.9,N.y);
+    alb=mix(alb,vec3(.17,.2,.1),ms2*.6);
   }
   if(m==5){
     float B=vM.y; vec2 cs=vec2(B,B*1.6);
@@ -121,12 +191,9 @@ void main(){
     float inner = pp.y<spring ? max(abs(pp.x)-hw*.62, sill+cs.y*.02-pp.y) : length(vec2(pp.x,pp.y-spring))-hw*.62;
     float deep=1.-smoothstep(-aa,aa,inner);
     vec3 rec=alb*mix(.5,.8,rev);
-    rec=mix(rec, alb*.16, deep);
+    rec=mix(rec, alb*.07, deep);
     alb=mix(alb, rec, inside*fadeA);
     alb*=mix(1., .84, (1.-fadeA)*open);
-    float lit=step(.9,h)*step(0.,uSeed);
-    float flick=.75+.25*sin(uTime*(1.5+h*3.)+h*40.);
-    emis+=vec3(1.,.58,.22)*1.5*lit*deep*inside*fadeA*flick*smoothstep(spring+hw, sill, pp.y);
     float cb=1.-smoothstep(0., .035+aa/cs.y, f.y);
     alb*=1.-.4*cb*fadeA;
     float cb2=smoothstep(.035,.04+aa/cs.y,f.y)*(1.-smoothstep(.06,.065+aa/cs.y,f.y));
@@ -148,9 +215,7 @@ void main(){
       float wy=smoothstep(.32-ay,.32+ay,f.y)*(1.-smoothstep(.74-ay,.74+ay,f.y));
       float win=wx*wy; float h=hash21(id+vM.y*17.3);
       float fadeB=1.-smoothstep(.3,.9,max(ax,ay));
-      float lit=step(.6,h);
-      alb=mix(alb, alb*.22, win*fadeB);
-      emis+=vec3(1.,.6,.26)*(1.+.8*h)*lit*win*mix(.5,1.,fadeB)*(.82+.18*sin(uTime*2.+h*50.));
+      alb=mix(alb, alb*mix(.06,.5,step(.86,h)), win*fadeB);
     }
     alb*=.82+.36*vnoise(vUv*.45);
   }
@@ -176,7 +241,7 @@ void main(){
     vec3 V=normalize(uCam-vP);
     float rip=vnoise(vP.xz*.35+uTime*.12)+.5*vnoise(vP.xz*1.3-uTime*.2);
     float fres=pow(1.-max(V.y,0.),3.);
-    col=vC*(uAmbS+uAmbG)*.5+(uAmbS*1.6+uKeyCol*.4)*fres*(.7+.4*rip);
+    col=vC*(uAmbS+uAmbG)*.5+(uAmbS*1.1+uKeyCol*.07)*fres*(.5+.6*rip);
     for(int i=0;i<${NPL};i++){ if(uPL[i].w>0.){ vec3 L=uPL[i].xyz-vP; vec3 R=reflect(-V,normalize(vec3((rip-.75)*.25,1.,(rip-.75)*.2)));
       float s=pow(max(dot(R,normalize(L)),0.),40.); float d2=dot(L,L); float att=max(0.,1.-d2/(uPL[i].w*uPL[i].w*6.)); col+=uPLc[i]*s*att*.6; } }
   }
@@ -198,14 +263,16 @@ export function lightUniforms(shared) {
     uKeyCol: { value: new THREE.Vector3(0, 0, 0) },
     uPL: { value: Array.from({ length: NPL }, () => new THREE.Vector4(0, 0, 0, 0)) },
     uPLc: { value: Array.from({ length: NPL }, () => new THREE.Vector3()) },
-    uSpA: { value: Array.from({ length: NSP }, () => new THREE.Vector4(0, 0, 0, 0)) },
-    uSpD: { value: Array.from({ length: NSP }, () => new THREE.Vector4(0, -1, 0, 0)) },
-    uSpC: { value: Array.from({ length: NSP }, () => new THREE.Vector3()) },
+    uShM: { value: new THREE.Matrix4() },
+    uShP: { value: new THREE.Vector4(0, 1, 0, 0) },
+    uSh: { value: null },
+    uMir: { value: -1e9 },
     uTime: shared.uTime,
     uSeed: { value: 0 },
     uFogUp: { value: new THREE.Vector3(1, 1, 1) },
     uFogDn: { value: new THREE.Vector3(1, 1, 1) },
-    uSea: { value: new THREE.Vector2(0, 0) },
+    uSea: { value: new THREE.Vector3(0, 0, 320) },
+    uFogH: { value: 1100 },
     uSeaCol: { value: new THREE.Vector3(1, 1, 1) },
   };
   return u;
@@ -219,60 +286,6 @@ export function stoneMaterial(uniforms, water = false) {
     uniforms,
     defines: water ? { WATER: 1 } : {},
     alphaToCoverage: water,
-  });
-}
-
-// ---------------------------------------------------------------- people
-const PEOPLE_VERT = /* glsl */ `
-precision highp float;
-in vec3 position; in vec3 normal; in float aPart;
-in vec3 iA; in vec3 iB; in vec3 iUp; in vec4 iPar;
-uniform mat4 modelMatrix; uniform mat4 viewMatrix; uniform mat4 projectionMatrix;
-uniform float uTime;
-out vec3 vP; out vec3 vN; out vec3 vC; out float vZ; out float vE;
-void main(){
-  vec3 ab=iB-iA; float len=max(length(ab),.01);
-  float T=len/max(iPar.y,.01);
-  float ph=uTime/T*.5+iPar.x; float f=fract(ph); float tri=1.-abs(f*2.-1.);
-  float dirS = f<.5 ? 1. : -1.;
-  if(iPar.y<.02){ tri=fract(iPar.x*7.); dirS=1.; }
-  vec3 fwd=ab/len*dirS; vec3 up=iUp; vec3 rt=normalize(cross(fwd,up)); vec3 f2=cross(up,rt);
-  vec3 base=iA+ab*tri;
-  float lantern=step(.5,aPart);
-  float has=step(.78,fract(iPar.w*13.7));
-  vec3 lp=position*iPar.z*mix(1.,has,lantern);
-  float stride=uTime*iPar.y*2.4+iPar.x*30.;
-  lp.y+=abs(sin(stride))*.05*step(.02,iPar.y);
-  vec3 p=base+rt*lp.x+up*lp.y-f2*lp.z;
-  vP=p; vN=rt*normal.x+up*normal.y-f2*normal.z;
-  float t=fract(iPar.w*5.3);
-  vec3 cloak=mix(vec3(.09,.075,.06), vec3(.3,.1,.07), step(.82,t));
-  cloak=mix(cloak, vec3(.12,.15,.2), step(.6,t)*(1.-step(.82,t)));
-  cloak=mix(cloak, vec3(.36,.3,.2), step(.93,t));
-  vC=mix(cloak, vec3(1.,.62,.25), lantern); vE=lantern;
-  vec4 mv=viewMatrix*modelMatrix*vec4(p,1.);
-  vZ=-mv.z;
-  gl_Position=projectionMatrix*mv;
-}
-`;
-const PEOPLE_FRAG = /* glsl */ `
-precision highp float;
-in vec3 vP; in vec3 vN; in vec3 vC; in float vZ; in float vE;
-layout(location=0) out vec4 o0; layout(location=1) out vec4 o1;
-${LIGHT_UNIFORMS}
-${LIGHT_FN}
-void main(){
-  vec3 N=normalize(vN);
-  vec3 col=mix(vC*lighting(vP,N), vC*2.5, vE);
-  o0=haze(vP,col); o1=vec4(N,vZ);
-}
-`;
-export function peopleMaterial(uniforms) {
-  return new THREE.RawShaderMaterial({
-    glslVersion: THREE.GLSL3,
-    vertexShader: PEOPLE_VERT,
-    fragmentShader: PEOPLE_FRAG,
-    uniforms,
   });
 }
 
@@ -321,34 +334,6 @@ export function birdMaterial(uniforms) {
   });
 }
 
-// ---------------------------------------------------------------- glows
-const GLOW_VERT = /* glsl */ `
-precision highp float;
-in vec3 position; in vec4 color;
-uniform mat4 modelMatrix; uniform mat4 viewMatrix; uniform mat4 projectionMatrix;
-uniform vec3 uCam; uniform vec4 uFog; uniform float uProj; uniform float uTime;
-out vec3 vCol;
-void main(){
-  vec4 mv=viewMatrix*modelMatrix*vec4(position,1.);
-  mv.z+=min(.6,-mv.z*.02);
-  float d=-mv.z; float s=color.a*uProj/max(d,.1);
-  float k=1.; if(s<2.5){ k=s*s/6.25; s=2.5; }
-  gl_PointSize=min(s,300.);
-  float tw=.78+.22*sin(uTime*(1.7+fract(position.x*7.3)*3.)+position.z*13.+position.y*5.);
-  vCol=color.rgb*k*tw*exp(-length(position-uCam)*uFog.w*.6);
-  gl_Position=projectionMatrix*mv;
-}
-`;
-const GLOW_FRAG = /* glsl */ `
-precision highp float;
-in vec3 vCol;
-layout(location=0) out vec4 o0; layout(location=1) out vec4 o1;
-void main(){
-  vec2 q=gl_PointCoord*2.-1.; float r=dot(q,q);
-  float a=(exp(-r*6.)*.55+exp(-r*60.)*1.6)*(1.-smoothstep(.7,1.,r));
-  o0=vec4(vCol*a,0.); o1=vec4(0.);
-}
-`;
 const ADDITIVE = {
   blending: THREE.CustomBlending,
   blendEquation: THREE.AddEquation,
@@ -359,15 +344,6 @@ const ADDITIVE = {
   depthWrite: false,
   transparent: true,
 };
-export function glowMaterial(uniforms, shared) {
-  return new THREE.RawShaderMaterial({
-    glslVersion: THREE.GLSL3,
-    vertexShader: GLOW_VERT,
-    fragmentShader: GLOW_FRAG,
-    uniforms: { uCam: uniforms.uCam, uFog: uniforms.uFog, uProj: shared.uProj, uTime: shared.uTime },
-    ...ADDITIVE,
-  });
-}
 
 // ---------------------------------------------------------------- light shafts
 const BEAM_VERT = /* glsl */ `
@@ -522,10 +498,13 @@ void main(){
     ao=clamp(1.-occ/10.*2.2,0.,1.);
     ao=mix(ao,1.,fog);
   }
-  c*=mix(.35,1.,ao);
+  c*=mix(.18,1.,ao);
 
-  vec3 tm=1.-exp(-c*2.1);
-  float l=lum(tm);
+  // a hard plate: shade falls away to black, sunlight burns out to bare paper
+  vec3 tm=1.-exp(-c*2.3);
+  float l0=lum(tm);
+  float s0=pow(l0,1.9); float l=s0/(s0+pow(.31,1.9)*(1.-l0*.92));
+  tm*=l/max(l0,1e-3); tm=mix(vec3(l),tm,.9);
 
   // hatching: direction follows the plane the surface lies in
   vec2 fc=gl_FragCoord.xy/uScale;
@@ -535,23 +514,23 @@ void main(){
   float D=1.-l;
   float wob=.85+.3*vnoise(fc*.12);
   float aa=.22;
-  float h1=hatch(fc,ang0,5.,smoothstep(.45,.95,D)*.4*wob,aa);
-  float h2=hatch(fc,ang0+1.15,5.,smoothstep(.72,1.,D)*.4*wob,aa);
+  float h1=hatch(fc,ang0,5.,smoothstep(.34,.86,D)*.5*wob,aa);
+  float h2=hatch(fc,ang0+1.15,5.,smoothstep(.7,.98,D)*.46*wob,aa);
   float paperMask=min(h1,h2);
-  float inkAmt=(1.-paperMask)*(1.-.92*nearFog)*.62;
+  float inkAmt=(1.-paperMask)*(1.-.92*nearFog)*.64;
   if(sky) inkAmt*=.3;
-  inkAmt=max(inkAmt, edge*(1.-nearFog*.85)*.9);
+  inkAmt=max(inkAmt, edge*(1.-nearFog*.9)*mix(.95,.5,smoothstep(90.,420.,d)));
   inkAmt*=uInk;
 
   // tinted wash under the ink
   vec3 paper=vec3(.945,.91,.83);
   float grain=fbm(gl_FragCoord.xy/uScale*.35)*.5+vnoise(gl_FragCoord.xy/uScale*1.7)*.5;
   paper*=.93+.1*grain;
-  vec3 wash=mix(vec3(l),tm,.78);
-  wash=pow(wash,vec3(mix(1.,.58,uInk)));
-  wash=mix(vec3(.07,.06,.055),vec3(1.),wash);
-  vec3 inkCol=vec3(.085,.065,.05);
-  vec3 col=mix(wash*paper*1.06,inkCol,inkAmt);
+  vec3 wash=mix(vec3(l),tm,.85);
+  wash=pow(max(wash,0.),vec3(mix(1.,.8,uInk)));
+  wash=mix(vec3(.022,.019,.018),vec3(1.),wash);
+  vec3 inkCol=vec3(.03,.024,.02);
+  vec3 col=mix(wash*paper*1.09,inkCol,inkAmt);
 
   vec2 q=vUv-.5; col*=1.-dot(q,q)*.55;
   col=pow(col,vec3(1./1.05));

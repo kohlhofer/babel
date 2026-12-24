@@ -1,10 +1,16 @@
-// The tower's air: a low wind that opens up in the halls and closes in
+// The tower's air, and the walker's own steps in it: a low wind that opens up in the halls and closes in
 // the corridors. Starts on the first click or key press.
+import { footfall, answer, acoustics, TAILS } from './steps.js';
+import { SURF } from './walk.js';
+
 export class Sound {
   constructor() {
     this.ctx = null;
     this.on = true;
     this.size = 0.3;
+    this.at = { size: 12, open: 0 };
+    this.steps = 0;
+    this.tail = 0;
   }
   start() {
     if (this.ctx) return;
@@ -59,16 +65,67 @@ export class Sound {
     src.start();
     this.master.gain.linearRampToValueAtTime(0.5, ctx.currentTime + 4);
     this.t = 0;
+
+    // steps go out dry, into four rooms of different depth, and off a far wall
+    this.foot = ctx.createGain();
+    this.foot.gain.value = 0.55;
+    this.foot.connect(this.master);
+    // made one at a time between frames, so the walk does not stop to listen
+    const later = [];
+    this.rooms = TAILS.map((T) => {
+      const v = ctx.createConvolver(), g = ctx.createGain(), b = ctx.createBuffer(2, Math.round(ctx.sampleRate * T), ctx.sampleRate);
+      v.normalize = false;
+      g.gain.value = 0;
+      for (let c = 0; c < 2; c++) later.push(() => b.copyToChannel(answer(T, ctx.sampleRate, Math.random), c));
+      // the send is what fades: what already rings goes on ringing into the next room
+      later.push(() => { v.buffer = b; this.foot.connect(g).connect(v).connect(this.master); });
+      return g;
+    });
+    this.delay = ctx.createDelay(1);
+    this.back = ctx.createGain();
+    this.back.gain.value = 0;
+    const dull = ctx.createBiquadFilter(), again = ctx.createGain();
+    dull.type = 'lowpass'; dull.frequency.value = 1700;
+    again.gain.value = 0.3;
+    this.foot.connect(this.back).connect(this.delay).connect(dull).connect(this.master);
+    dull.connect(again).connect(this.delay);
+    this.feet = {};
+    for (const s of Object.values(SURF)) {
+      const set = (this.feet[s] = []);
+      for (let k = 0; k < 7; k++) later.unshift(() => { const d = footfall(s, ctx.sampleRate, Math.random), b = ctx.createBuffer(1, d.length, ctx.sampleRate); b.copyToChannel(d, 0); set.push(b); });
+    }
+    const next = () => { const job = later.shift(); if (job) { job(); setTimeout(next, 24); } };
+    next();
+  }
+  // a foot comes down: s.surf says on what, s.slope how hard
+  step(s) {
+    if (!this.feet || this.ctx.state !== 'running') return;
+    const ctx = this.ctx, set = this.feet[s.surf] || this.feet[SURF.stone];
+    if (!set.length) return;
+    let k = Math.floor(Math.random() * set.length);
+    if (k === this.lastFoot) k = (k + 1) % set.length;
+    this.lastFoot = k;
+    this.steps++;
+    const src = ctx.createBufferSource(), g = ctx.createGain(), pan = ctx.createStereoPanner();
+    src.buffer = set[k];
+    src.playbackRate.value = 0.94 + Math.random() * 0.12;
+    g.gain.value = (0.75 + 0.25 * Math.random()) * (s.slope < -0.1 ? 1.2 : 1) * Math.min(1.1, 0.55 + 0.2 * s.speed);
+    pan.pan.value = 0.14 * s.side;
+    src.connect(g).connect(pan).connect(this.foot);
+    src.start();
   }
   toggle() {
     this.on = !this.on;
     if (this.ctx) this.master.gain.linearRampToValueAtTime(this.on ? 0.5 : 0, this.ctx.currentTime + 0.6);
   }
-  update(dt, room, speed) {
-    if (!this.ctx || !room) return;
+  // at: the way under the walker, with how big and how open it is there
+  update(dt, at, speed) {
+    if (!this.ctx || !at) return;
     this.t += dt;
-    const big = room.def.big ? 1 : 0;
-    const open = room.sky ? 1 : 0;
+    const ease = Math.min(1, dt * 1.5);
+    this.at.size += (at.size - this.at.size) * ease;
+    this.at.open += (at.open - this.at.open) * ease;
+    const big = Math.min(1, Math.max(0, (this.at.size - 8) / 24)), open = Math.min(1, this.at.open * 2);
     const target = 0.2 + 0.5 * big + 0.3 * open;
     this.size += (target - this.size) * Math.min(1, dt * 0.5);
     const gust = 0.5 + 0.5 * Math.sin(this.t * 0.23) * Math.sin(this.t * 0.071 + 1);
@@ -77,5 +134,10 @@ export class Sound {
     this.band.frequency.setTargetAtTime(300 + 700 * this.size * gust, now, 0.8);
     this.bandGain.gain.setTargetAtTime(0.08 + 0.3 * this.size * gust, now, 0.8);
     this.drone.gain.setTargetAtTime(0.03 + 0.05 * (1 - this.size) + Math.min(0.02, speed * 0.001), now, 1);
+    const a = acoustics(this.at.size, this.at.open);
+    this.tail = a.T;
+    this.rooms.forEach((g, k) => g.gain.setTargetAtTime(a.mix[k], now, 0.25));
+    this.delay.delayTime.setTargetAtTime(a.delay, now, 1.2);
+    this.back.gain.setTargetAtTime(a.echo, now, 0.4);
   }
 }

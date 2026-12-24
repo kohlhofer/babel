@@ -1,39 +1,13 @@
-// The great halls: forests of colossal columns with whole villages
-// camped between their feet.
+// The great halls: forests of colossal columns. Whoever lived here built
+// against the walls and round the feet of the piers, and has gone.
 import { MAT } from '../geo.js';
-import { mulc, mixc, clamp, lerp } from '../rng.js';
-import { TH, WARM, palette, mood, shell, enter, leave, road, column, house, tree, lamp, fitX, skinWall, BAND, colossus, chandelier, banner } from './common.js';
+import { clamp } from '../rng.js';
+import { TH, MAX, upward, PORTAL, SHORE, palette, mood, shell, road, column, tree, snag, fitX, skinWall, BAND, colossus, chandelier, banner } from './common.js';
+import { skyHole } from './ruin.js';
 
-export function village(R, cx, y, cz, radius, n, o = {}) {
-  const rng = R.rng;
-  let placed = 0;
-  for (let k = 0; k < n * 3 && placed < n; k++) {
-    const a = rng.r(0, Math.PI * 2), d = radius * Math.sqrt(rng.f());
-    const x = cx + Math.cos(a) * d, z = cz + Math.sin(a) * d;
-    const w = rng.r(4, 8), dd = rng.r(4, 8), h = rng.r(3, 7) + (rng.chance(0.12) ? rng.r(5, 14) : 0);
-    if (o.reject && o.reject(x, z, Math.max(w, dd))) continue;
-    if (!R.clearXZ(x, z, Math.max(w, dd) * 0.75, y, y + h + 5, o.margin || 6)) continue;
-    house(R, x, y, z, w, dd, h, rng.r(0, Math.PI));
-    if (rng.chance(0.35)) R.glow(x + rng.r(-3, 3), y + rng.r(2, 4), z + rng.r(-3, 3), 3.2, mulc(WARM, 0.7));
-    placed++;
-  }
-  R.light(cx, y + 14, cz, mulc(WARM, 0.75), radius * 1.5 + 30, radius * 5 + 500);
-  R.glow(cx, y + 6, cz, radius * 1.2, mulc(WARM, 0.1));
-  const np = Math.round(n * 0.7);
-  for (let k = 0; k < np; k++) {
-    const a = rng.r(0, 6.28), d = radius * rng.f(), a2 = rng.r(0, 6.28), d2 = radius * rng.f();
-    const p = [cx + Math.cos(a) * d, y + 0.03, cz + Math.sin(a) * d], q = [cx + Math.cos(a2) * d2, y + 0.03, cz + Math.sin(a2) * d2];
-    R.walk(p, q);
-  }
-}
-
-export function oculus(R, x, y, z, r, col, strength = 1, slant = null) {
-  const g = R.g;
-  g.cyl(x, y - 0.6, z, r, r, y - 0.5, 20, mulc(col, 1.0), MAT.EMISSIVE, 3);
-  g.cyl(x, y - 2.5, z, r * 1.25, r * 1.25, y - 0.6, 20, R.trim, MAT.SMOOTH, 0, { caps: false });
-  const d = slant || [0.12, -1, 0.07];
-  R.spot([x, y, z], d, r, 0.1, mulc(col, 1.5 * strength));
-  R.beam([x, y - 1, z], d, r, r * 2.2, 700, col, 0.3 * strength);
+// Daylight from above: an oculus that was meant, or a hole that was not.
+export function oculus(R, x, z, r, o = {}) {
+  return skyHole(R, x, z, r, { clean: R.rng.chance(0.3), ...o });
 }
 
 export function* hall(R) {
@@ -41,35 +15,45 @@ export function* hall(R) {
   palette(R);
   const moodKind = rng.pick(['haze', 'gold', 'blue', 'dusk', 'rose', 'pale', 'haze']);
   mood(R, moodKind);
-  const W = rng.r(300, 640), H = rng.r(160, 400), L = rng.r(500, 950);
-  const drop = rng.r(28, Math.min(120, H * 0.45));
-  const sx = rng.r(90, 160), sz = rng.r(90, 170);
+  const W = rng.r(88, MAX.w - 8), H = rng.r(46, MAX.h), L = rng.r(120, 200);
+  const drop = Math.min(rng.r(9, Math.min(20, H * 0.3)), (0.38 * (L - 20) - 9) / 1.75 - 4);
+  const sx = rng.r(22, 34), sz = rng.r(24, 36);
   let x0 = -sx * (Math.floor(rng.r(1, W / sx - 1)) + 0.0), x1 = x0 + Math.round(W / sx) * sx;
   // near the skin: push the hall right up to it and open windows
-  const nearSkin = R.skinX - x1 < 420 && rng.chance(0.85);
+  const nearSkin = R.skinX - x1 < 90 && R.skinX < MAX.w - sx * 0.6 && rng.chance(0.9);
   if (nearSkin) {
     const k = Math.floor((R.skinX - 1) / sx);
     x1 = R.skinX;
-    x0 = Math.min(x0, x1 - Math.round(W / sx) * sx);
+    x0 = Math.max(Math.min(x0, x1 - Math.round(W / sx) * sx), x1 - MAX.w);
     void k;
   } else {
     [x0, x1] = fitX(R, x0, x1);
   }
   const y0 = -drop, y1 = H - drop;
   // aisles are at multiples of sx from the entry; the exit sits on one
-  const loI = Math.ceil((Math.max(x0 + sx * 0.5, -BAND + 200 - R.ex)) / sx), hiI = Math.floor((Math.min(x1 - sx * 0.5, -140 - R.ex)) / sx);
+  const loI = Math.ceil((Math.max(x0 + sx * 0.5, -BAND + 100 - R.ex)) / sx), hiI = Math.floor((Math.min(x1 - sx * 0.5, -SHORE - R.ex)) / sx);
   const ei = clamp(rng.i(-2, 2), Math.min(loI, hiI), Math.max(loI, hiI));
   const exX = ei * sx;
-  const plan = rng.weighted([['viaduct', 3], ['descend', 2]]);
-  const exY = plan === 'viaduct' ? rng.pick([0, 0, rng.r(-20, 40)]) : rng.r(-drop * 0.6, 20);
+  let plan = rng.weighted([['viaduct', 3], ['descend', 2]]);
+  {
+    // down to the floor and up again only where both stairs and the crossing between them fit
+    const n = Math.max(3, Math.floor((L - 2 * TH) / sz)), s = (L - 2 * TH) / n, down = drop * 1.75 + 9, up = (4 + drop) * 1.75 + 9, room = (L - 2 * TH) * 0.38;
+    const a = Math.ceil((down + 20) / s), b = Math.floor((L - 2 * TH - 14 - up - 12) / s);
+    if (down > room || up > room || a > b) plan = 'viaduct';
+  }
+  const exY = plan === 'viaduct' ? upward(rng) * rng.r(2, Math.max(2.5, Math.min(8, (sx - 13.5) * 0.55, y1 - 24))) : rng.r(0, 4);
   R.exit = [exX, exY, -L];
-  shell(R, { x0, x1, y0, y1, L, bay: rng.r(18, 34), noRight: nearSkin, ribs: { gap: sz } });
-  if (nearSkin) skinWall(R, x1, -TH, -L + TH, y0, y1, { gap: sz, mat: MAT.MASONRY });
+  // the columns set the measure: ribs, windows and end walls all answer to them
+  const nz = Math.max(3, Math.floor((L - 2 * TH) / sz)), szz = (L - 2 * TH) / nz;
+  const cr = sx * rng.r(0.06, 0.1), xsList = [], at = [];
+  for (let x = Math.ceil((x0 + cr * 2) / sx - 0.5) * sx + sx * 0.5; x < x1 - cr * 2; x += sx) if (x - x0 > sx * 0.35 && x1 - x > sx * 0.35) xsList.push(x);
+  for (let j = 0; j < nz; j++) at.push(-TH - (j + 0.5) * szz);
+  const ys = y1 - cr * 1.2 - sx * 0.32; // where the vault springs
+  shell(R, { x0, x1, y0, y1, L, bay: szz / rng.i(2, 3), noRight: nearSkin, ribs: { at, width: cr * 1.6 }, cuts: xsList });
+  if (nearSkin) skinWall(R, x1, -TH, -L + TH, y0, y1, { at, mat: MAT.MASONRY });
   yield;
 
   // the road
-  const nz = Math.max(2, Math.floor((L - 2 * TH) / sz));
-  const szz = (L - 2 * TH) / nz;
   const crossJ = rng.i(1, nz - 1);
   const zc = -TH - crossJ * szz;
   let pts;
@@ -98,50 +82,48 @@ export function* hall(R) {
       else if (exY !== 0) { pts[1] = [0, 0, zc + szz * 0.4]; pts.push([0, exY, zc - szz * 0.4]); }
     }
     pts.push([exX, exY, -L + TH]);
-    road(R, pts, { floorY: y0, width: rng.r(8, 12), speed: 15 });
+    road(R, pts, { floorY: y0, width: rng.r(7, 9), speed: 9 });
   } else {
-    let zd = -TH - Math.min(drop * 2.2, (L - 2 * TH) * 0.3);
-    let zu = -L + TH + Math.min((exY - y0) * 2.2, (L - 2 * TH) * 0.3);
+    let zd = -TH - Math.min(drop * 1.75 + 9, (L - 2 * TH) * 0.38);
+    let zu = -L + TH + 14 + Math.min((exY - y0) * 1.75 + 9, (L - 2 * TH) * 0.38);
     // the crossing must run along an aisle, never through a row of columns
-    const jLo = Math.ceil((-TH - (zd - 34)) / szz), jHi = Math.floor((-TH - (zu + 20)) / szz);
+    const jLo = Math.ceil((-TH - (zd - 20)) / szz), jHi = Math.floor((-TH - (zu + 12)) / szz);
     const jm = jLo <= jHi ? clamp(crossJ, jLo, jHi) : clamp(Math.round((jLo + jHi) / 2), 1, nz - 1);
     const zm = -TH - jm * szz;
-    if (exX !== 0) { zd = Math.max(zd, zm + 34); zu = Math.min(zu, zm - 20); }
-    pts = [[0, 0, -TH - 14], [0, y0, zd - 14, { eye: 3.4 }]];
+    if (exX !== 0) { zd = Math.max(zd, zm + 20); zu = Math.min(zu, zm - 12); }
+    pts = [[0, 0, -TH - 14], [0, y0, zd - 14]];
     const cr = jLo <= jHi ? aisles(jLo, jHi) : null;
     if (cr) {
       let x = 0;
-      zd = Math.max(zd, cr[0][1] + 34); zu = Math.min(zu, cr[cr.length - 1][1] - 20);
-      pts[1] = [0, y0, zd - 14, { eye: 3.4 }];
-      for (const [nx, z] of cr) { pts.push([x, y0, z, { eye: 3.4 }], [nx, y0, z, { eye: 3.4 }]); x = nx; }
+      zd = Math.max(zd, cr[0][1] + 20); zu = Math.min(zu, cr[cr.length - 1][1] - 12);
+      pts[1] = [0, y0, zd - 14];
+      for (const [nx, z] of cr) { pts.push([x, y0, z], [nx, y0, z]); x = nx; }
     } else if (exX !== 0) {
-      pts.push([0, y0, zm, { eye: 3.4 }], [exX, y0, zm, { eye: 3.4 }]);
+      pts.push([0, y0, zm], [exX, y0, zm]);
     }
-    pts.push([exX, y0, zu, { eye: 3.4 }], [exX, exY, -L + TH + 14]);
-    R.way(0, 5, -TH);
+    pts.push([exX, y0, zu], [exX, exY, -L + TH + 14]);
+    R.way(0, PORTAL.eye, -TH);
     g.box(-8, -1.6, -TH - 14, 8, 0, -TH, R.pave, MAT.MASONRY);
     g.box(exX - 8, exY - 1.6, -L + TH, exX + 8, exY, -L + TH + 14, R.pave, MAT.MASONRY);
-    road(R, pts, { floorY: y0 - 0.1, width: 10, speed: 13, people: 5, pier: 30 });
+    road(R, pts, { floorY: y0 - 0.1, width: 8, speed: 8.5, pier: 24 });
   }
   yield;
 
   // columns
   const style = rng.i(0, 2);
-  const cr = sx * rng.r(0.06, 0.11);
   const cols = [];
-  const nave = rng.chance(0.25);
-  for (let x = Math.ceil((x0 + cr * 2) / sx - 0.5) * sx + sx * 0.5; x < x1 - cr * 2; x += sx) {
-    if (nave && Math.abs(x) > sx && Math.abs(x - exX) > sx && rng.chance(0.0)) continue;
+  for (const x of xsList) {
     for (let j = 0; j < nz; j++) {
       const z = -TH - (j + 0.5) * szz;
       column(R, x, y0, z, cr, H - cr * 1.2, style);
       cols.push([x, z]);
+      R.take(x - cr * 1.6, y0, z - cr * 1.6, x + cr * 1.6, y1, z + cr * 1.6);
     }
     yield;
   }
+  R.site.piers = cols.map(([x, z]) => [x, z, cr * 1.5]);
+  R.site.pierTown = 0.22;
   // vault ribs between capitals
-  const ys = y1 - cr * 1.2 - sx * 0.32;
-  const xsList = [...new Set(cols.map((c) => c[0]))].sort((a, b) => a - b);
   for (let j = 0; j < nz; j++) {
     const z = -TH - (j + 0.5) * szz;
     const xs = [x0 - cr, ...xsList, x1 + cr];
@@ -163,64 +145,47 @@ export function* hall(R) {
   yield;
 
   // light from above
-  const lightCol = mixc(R.fog, [1, 0.93, 0.8], 0.6);
-  const nOc = moodKind === 'dusk' ? rng.i(0, 1) : rng.i(1, 3);
-  for (let k = 0; k < nOc; k++) {
-    const ox = (rng.i(Math.ceil(x0 / sx) + 1, Math.floor(x1 / sx) - 1)) * sx;
-    const oz = -TH - rng.i(1, nz - 1) * szz;
-    oculus(R, ox, y1, oz, Math.min(sx, szz) * rng.r(0.18, 0.3), lightCol, moodKind === 'dusk' ? 0.6 : 1);
+  for (let k = nearSkin ? rng.i(1, 2) : rng.i(3, 5); k > 0; k--) {
+    oculus(R, rng.r(x0 + 14, x1 - 14), rng.r(-L + 26, -26), Math.min(sx, szz) * rng.r(0.18, 0.34));
   }
+  // one over the way itself, so it leads out of shadow into light
+  { const w = R.ways[Math.floor(R.ways.length * rng.r(0.35, 0.65))].p, H2 = y1 - w[1]; oculus(R, w[0] + R.keyDir[0] / R.keyDir[1] * H2, w[2] + R.keyDir[2] / R.keyDir[1] * H2, Math.min(sx, szz) * 0.3); }
 
-  // settlements between the column feet
-  const nv = rng.i(2, 6);
-  for (let k = 0; k < nv; k++) {
-    const vx = (rng.i(Math.ceil(x0 / sx) + 1, Math.floor(x1 / sx) - 1)) * sx + rng.r(-10, 10);
-    const vz = -TH - rng.i(1, nz - 1) * szz + rng.r(-10, 10);
-    village(R, vx, y0, vz, rng.r(22, 48), rng.i(14, 60), {
-      reject: (x, z, s) => cols.some((c) => Math.hypot(c[0] - x, c[1] - z) < cr * 1.5 + s),
-    });
-    if (rng.chance(0.5)) for (let t = 0; t < 8; t++) {
-      const tx = vx + rng.r(-50, 50), tz = vz + rng.r(-50, 50);
-      const ts = rng.r(0.8, 1.6);
-      if (R.clearXZ(tx, tz, 4.6 * ts, y0, y0 + 13 * ts, 3) && !cols.some((c) => Math.hypot(c[0] - tx, c[1] - tz) < cr * 1.6 + 3)) tree(R, tx, y0, tz, ts);
-    }
-    yield;
+  // what has taken root where the rain gets in
+  for (const h of R.ceils[0].holes) for (let t = 0; t < 5; t++) {
+    const tx = clamp(h.x + rng.r(-1, 1) * h.r * 2, x0 + 8, x1 - 8), tz = h.z + rng.r(-1, 1) * h.r * 2, ts = rng.r(0.7, 1.5);
+    if (R.free(tx - 2, y0, tz - 2, tx + 2, y0 + 13 * ts, tz + 2, 5)) (rng.chance(0.65) ? tree : snag)(R, tx, y0, tz, ts);
   }
+  yield;
   // guardians, hanging lamps, banners
   const ns = rng.chance(0.7) ? rng.i(2, 8) : 0;
   for (let k = 0; k < ns; k++) {
     const side = k % 2 ? 1 : -1, j = rng.i(1, nz - 1);
     const sxp = (k < ns / 2 ? 0 : exX) + side * sx * 0.3, szp = -TH - j * szz;
-    const sh = H * rng.r(0.28, 0.5);
-    if (R.clearXZ(sxp, szp, sh * 0.3, y0, y0 + sh, 4)) colossus(R, sxp, y0, szp, sh, side > 0 ? -Math.PI / 2 : Math.PI / 2);
+    const sh = H * rng.r(0.24, 0.4);
+    if (R.free(sxp - sh * 0.27, y0, szp - sh * 0.27, sxp + sh * 0.27, y0 + sh, szp + sh * 0.27, 4)) R.take(sxp - sh * 0.3, y0, szp - sh * 0.3, sxp + sh * 0.3, y0 + sh, szp + sh * 0.3), colossus(R, sxp, y0, szp, sh, side > 0 ? -Math.PI / 2 : Math.PI / 2);
   }
   const nc = rng.i(2, 7);
   for (let k = 0; k < nc; k++) {
     const cxp = rng.i(Math.ceil(x0 / sx) + 1, Math.floor(x1 / sx) - 1) * sx, czp = -TH - rng.i(1, nz - 1) * szz;
-    const dropC = Math.min(H * rng.r(0.3, 0.7), H - drop - 26);
-    if (dropC > 20 && R.clearXZ(cxp, czp, 8, y1 - dropC - 3, y1, 6)) chandelier(R, cxp, y1, czp, dropC, rng.r(4, 8));
+    const dropC = Math.min(H * rng.r(0.3, 0.7), H - drop - 13);
+    if (dropC > 9 && R.clearXZ(cxp, czp, 8, y1 - dropC - 3, y1, 6)) chandelier(R, cxp, y1, czp, dropC, rng.r(2, 3.6));
   }
   if (rng.chance(0.6)) {
     for (const x of xsList) for (let j = 0; j < nz; j++) {
       if (!rng.chance(0.3)) continue;
       const z = -TH - (j + 0.5) * szz, bh = H * rng.r(0.15, 0.3), by = y0 + H * rng.r(0.5, 0.75);
       const side = rng.sign();
-      if (R.clearBox(x - cr - 8, by - bh - 8, z - 6, x + cr + 8, by, z + 6, 3)) banner(R, x + side * (cr + 0.6), by, z, cr * 1.1, bh, Math.PI / 2);
+      if (R.clearBox(x - cr - 8, by - bh - 8, z - 6, x + cr + 8, by, z + 6, 3)) banner(R, x + side * (cr + 0.6), by, z, cr * 1.1, bh, (side * Math.PI) / 2);
     }
   }
-  // lights high on the walls and wandering birds
-  for (let k = 0; k < 160; k++) {
-    const s = rng.chance(0.5), z = rng.r(-TH, -L + TH), y = rng.r(y0 + 10, y1 - 20);
-    if (s && nearSkin) continue;
-    R.glow(s ? x1 - 1 : x0 + 1, y, z, 5, mulc(WARM, 0.5));
-  }
-  for (let k = 0; k < 3; k++) R.flock(rng.r(x0 + 60, x1 - 60), rng.r(y0 + 40, y1 - 60), rng.r(-L + 80, -80), rng.r(30, 70), rng.i(8, 22));
-  void lamp; void lerp; void enter; void leave;
+  // the birds have it now
+  for (let k = 0; k < 3; k++) R.flock(rng.r(x0 + 30, x1 - 30), rng.r(y0 + 24, y1 - 16), rng.r(-L + 40, -40), rng.r(12, 26), rng.i(6, 16));
   if (plan === 'viaduct') {
     // waypoints: the road already laid them between the throats
-    R.ways.unshift({ p: [0, 5, 0], speed: 13, yaw: 0, pitch: 0, wander: 1 });
+    R.ways.unshift({ p: [0, PORTAL.eye, 0], speed: 9, yaw: 0, pitch: 0, wander: 1 });
   } else {
-    R.ways.unshift({ p: [0, 5, 0], speed: 13, yaw: 0, pitch: 0, wander: 1 });
+    R.ways.unshift({ p: [0, PORTAL.eye, 0], speed: 9, yaw: 0, pitch: 0, wander: 1 });
   }
-  R.way(exX, exY + 5, -L);
+  R.way(exX, exY + PORTAL.eye, -L);
 }

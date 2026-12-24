@@ -24,7 +24,7 @@ export const ROOMS = [
   { name: 'works', gen: works, big: true, weight: 2.5 },
   { name: 'cistern', gen: cistern, big: true, weight: 2.2 },
   { name: 'summit', gen: summit, big: true, weight: 1.3, can: (e, h) => h.length > 4 && !h.slice(-12).includes('summit') },
-  { name: 'exterior', gen: exterior, big: true, weight: 5, can: (e, h) => e.x > -215 && !h.slice(-5).includes('exterior') },
+  { name: 'exterior', gen: exterior, big: true, weight: 5, can: (e, h) => e.x > -100 && !h.slice(-5).includes('exterior') },
 ];
 
 export function register(def) {
