@@ -36,12 +36,15 @@ float sunlit(vec3 P, vec3 N){
   float nl=dot(N,uKeyDir);
   if(nl<=0.) return 0.;
   if(uShP.x<.5) return nl;
-  vec3 q=(uShM*vec4(P+N*uShP.y*(1.2+1.6*(1.-nl))+uKeyDir*uShP.y*.6,1.)).xyz;
+  // what faces the sun is lifted straight toward it: lifted along N, the foot of a wall comes out on its far side
+  float up=smoothstep(.6,.85,nl);
+  vec3 q=(uShM*vec4(P+N*uShP.y*(1.2+1.6*(1.-nl))*(1.-up)+uKeyDir*uShP.y*mix(.6,2.,up),1.)).xyz;
   if(min(min(q.x,q.y),min(1.-q.x,1.-q.y))<.002 || q.z>1.) return nl;
   float t=uShP.z*.75, s=0.;
   s+=texture(uSh,vec3(q.xy+vec2(-t,-t),q.z)); s+=texture(uSh,vec3(q.xy+vec2(t,-t),q.z));
   s+=texture(uSh,vec3(q.xy+vec2(-t,t),q.z)); s+=texture(uSh,vec3(q.xy+vec2(t,t),q.z));
-  return nl*smoothstep(.2,.8,s*.25);
+  // in doubt it is dark: at the foot of a wall half of what is asked lies outside it, in the sun
+  return nl*smoothstep(.55,1.,s*.25);
 }
 vec3 lighting(vec3 P, vec3 N){
   // what lies under still water is lit like the thing it mirrors

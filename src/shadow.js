@@ -21,7 +21,9 @@ void main(){ o=vec4(1.); }`;
 const material = new THREE.RawShaderMaterial({
   glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: FRAG,
   uniforms: { uM: { value: new THREE.Matrix4() } },
-  side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2,
+  // no offset by slope: it sinks the foot of a wall below the floor it stands on, and the
+  // sun gets in under it. What is lit is moved off its surface instead, see sunlit()
+  side: THREE.DoubleSide,
 });
 const scene = new THREE.Scene(), camera = new THREE.Camera();
 const spare = [];
