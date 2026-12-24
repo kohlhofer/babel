@@ -1,11 +1,11 @@
 // Building rooms: pure arithmetic, no page and no GPU, so it can run in a
 // worker while the traveller walks. Out come plain objects of typed arrays.
-import * as THREE from 'three';
 import { Geo } from './geo.js';
 import { RNG, clamp, lerp } from './rng.js';
 import { chooseRoom } from './rooms/index.js';
 import { dress } from './rooms/ruin.js';
 import { lay, pack, AHEAD } from './walk.js';
+import { Climate, weathered } from './climate.js';
 
 export class Room {
   constructor(serial, origin, rng, def) {
@@ -29,10 +29,7 @@ export class Room {
     this.mirror = null; // level of still water
     this.sunAbove = 60; // how far above the scene the sun starts to be blocked
     this.birds = [];
-    this.beamP = [];
-    this.beamN = [];
-    this.beamC = [];
-    this.beamI = [];
+    this.flocks = []; // where birds will go up from as somebody comes near
     this.fog = [0.5, 0.47, 0.42, 0.0009];
     this.ambS = [0.35, 0.33, 0.3];
     this.ambG = [0.12, 0.11, 0.1];
@@ -48,6 +45,7 @@ export class Room {
     this.exit = null;
     this.sky = null;
     this.speed = 14;
+    this.climate = { hour: 0.2, air: 'clear' };
   }
 
   get skinX() {
@@ -126,44 +124,25 @@ export class Room {
   }
   flock(x, y, z, radius, n) {
     const rng = this.rng;
+    this.flocks.push([x, y, z, radius]);
     for (let k = 0; k < n; k++) {
       this.birds.push(x + rng.r(-8, 8), y + rng.r(-10, 10), z + rng.r(-8, 8), radius * rng.r(0.5, 1.2), rng.r(0, 6.28), rng.sign() * rng.r(0.12, 0.3) * (40 / Math.max(radius, 20)), rng.r(0, 6.28), rng.r(3, 14));
-    }
-  }
-  // visible shaft of light, a frustum from apex along dir
-  beam(apex, dir, r0, r1, len, col, strength = 0.5) {
-    const d = new THREE.Vector3(dir[0], dir[1], dir[2]).normalize();
-    const t = new THREE.Vector3(1, 0, 0);
-    if (Math.abs(d.x) > 0.9) t.set(0, 0, 1);
-    const u = new THREE.Vector3().crossVectors(d, t).normalize();
-    const v = new THREE.Vector3().crossVectors(d, u);
-    const seg = 18, base = this.beamP.length / 3;
-    for (let k = 0; k <= seg; k++) {
-      const a = (k / seg) * Math.PI * 2, c = Math.cos(a), s = Math.sin(a);
-      const nx = u.x * c + v.x * s, ny = u.y * c + v.y * s, nz = u.z * c + v.z * s;
-      this.beamP.push(apex[0] + nx * r0, apex[1] + ny * r0, apex[2] + nz * r0);
-      this.beamP.push(apex[0] + d.x * len + nx * r1, apex[1] + d.y * len + ny * r1, apex[2] + d.z * len + nz * r1);
-      this.beamN.push(nx, ny, nz, nx, ny, nz);
-      this.beamC.push(col[0], col[1], col[2], strength, col[0], col[1], col[2], 0);
-    }
-    for (let k = 0; k < seg; k++) {
-      const a = base + k * 2;
-      this.beamI.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
     }
   }
   // Everything the page needs to show the room, and nothing it would have to compute.
   finalize() {
     const g = this.g, out = {};
-    for (const k of ['serial', 'name', 'origin', 'plain', 'sky', 'fog', 'fogUp', 'fogDn', 'fogH', 'ambS', 'ambG', 'keyDir', 'keyCol', 'mirror', 'sea', 'seaSoft', 'seaCol', 'sunAbove', 'lights', 'exit']) out[k] = this[k];
+    for (const k of ['serial', 'name', 'origin', 'plain', 'sky', 'fog', 'fogUp', 'fogDn', 'fogH', 'ambS', 'ambG', 'keyDir', 'keyCol', 'mirror', 'sea', 'seaSoft', 'seaCol', 'sunAbove', 'lights', 'exit', 'climate']) out[k] = this[k];
+    out.tone = weathered(this);
     out.seed = this.rng.r(0, 100);
     out.box = this.shadowBox();
     out.tris = g.i.length / 3;
     out.chunks = g.pack();
     out.water = this.water ? this.water.pack() : null;
     out.birds = this.birds.length ? new Float32Array(this.birds) : null;
-    out.beams = this.beamP.length ? { p: new Float32Array(this.beamP), n: new Float32Array(this.beamN), c: new Float32Array(this.beamC), i: new Uint16Array(this.beamI) } : null;
+    out.flocks = this.flocks;
     this.g = this.water = null;
-    this.walls = this.ceils = this.falls = this.taken = this.birds = this.beamP = this.beamN = this.beamC = this.beamI = null;
+    this.walls = this.ceils = this.falls = this.taken = this.birds = null;
     return out;
   }
 
@@ -313,6 +292,7 @@ export class Builder {
     this.history = [];
     this.next = { x: opts.startX !== null && opts.startX !== undefined ? opts.startX : -this.rng.r(150, 350), y: 0, z: 0 };
     this.pending = null;
+    this.climate = new Climate(seed, opts);
   }
 
   // Work for about budgetMs; returns the room once it is done, else null.
@@ -320,6 +300,7 @@ export class Builder {
     if (!this.pending) {
       const def = chooseRoom(this.rng, this.history, this.next, this.opts, this.serial);
       const room = new Room(this.serial++, { ...this.next }, this.rng.fork(), def);
+      room.climate = this.climate.next();
       this.pending = { room, it: (function* () { yield* def.gen(room); yield* dress(room); yield* lay(room); if (!room.noAim) yield* aimRoom(room); })() };
     }
     const t0 = performance.now(), { room, it } = this.pending;
@@ -328,6 +309,7 @@ export class Builder {
     if (!done) return null;
     const out = room.finalize(), o = room.origin;
     out.path = pack(room);
+    this.climate.passed(room.lasts);
     this.next = { x: o.x + room.exit[0], y: o.y + room.exit[1], z: o.z + room.exit[2] };
     this.history.push(room.name);
     if (this.history.length > 12) this.history.shift();
@@ -341,6 +323,5 @@ export function buffersOf(room) {
   const b = [room.path.buffer];
   for (const c of [...room.chunks, ...(room.water || [])]) b.push(c.p.buffer, c.n.buffer, c.u.buffer, c.c.buffer, c.m.buffer, c.i.buffer);
   if (room.birds) b.push(room.birds.buffer);
-  if (room.beams) for (const k of ['p', 'n', 'c', 'i']) b.push(room.beams[k].buffer);
   return b;
 }

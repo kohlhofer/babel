@@ -17,7 +17,7 @@ export function* exterior(R) {
   const rng = R.rng, g = R.g;
   palette(R);
   const S = R.skinX;
-  const sky = (R.sky = skyPalette(rng));
+  const sky = (R.sky = skyPalette(rng, R.climate.hour, R.climate.air));
   R.fog = [sky.hor[0], sky.hor[1], sky.hor[2], 1 / rng.r(1500, 2600)];
   R.fogUp = [sky.zen[0] / sky.hor[0] * 0.6 + 0.4, sky.zen[1] / sky.hor[1] * 0.6 + 0.4, sky.zen[2] / sky.hor[2] * 0.6 + 0.4];
   R.ambS = mulc(mixc(sky.zen, sky.hor, 0.45), 0.5);

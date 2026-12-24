@@ -1,7 +1,8 @@
 // The tower's air, and the walker's own steps in it: a low wind that opens up in the halls and closes in
-// the corridors. Starts on the first click or key press.
+// the corridors. What else is heard is in score.js. Starts on the first click or key press.
 import { footfall, answer, acoustics, TAILS } from './steps.js';
 import { SURF } from './walk.js';
+import { Score } from './score.js';
 
 export class Sound {
   constructor() {
@@ -48,20 +49,10 @@ export class Sound {
     this.master.gain.value = 0;
     src.connect(this.low).connect(this.master);
     src.connect(this.band).connect(this.bandGain).connect(this.master);
-    // a deep drone, two detuned voices
-    this.drone = ctx.createGain();
-    this.drone.gain.value = 0.05;
-    for (const f of [41.2, 61.9, 82.9]) {
-      const o = ctx.createOscillator();
-      o.type = 'sine';
-      o.frequency.value = f;
-      const g = ctx.createGain();
-      g.gain.value = f < 50 ? 1 : 0.35;
-      o.connect(g).connect(this.drone);
-      o.start();
-    }
-    this.drone.connect(this.master);
-    this.master.connect(ctx.destination);
+    // whatever adds up, it never clips
+    const limit = ctx.createDynamicsCompressor();
+    limit.threshold.value = -10; limit.ratio.value = 6; limit.attack.value = 0.01; limit.release.value = 0.4;
+    this.master.connect(limit).connect(ctx.destination);
     src.start();
     this.master.gain.linearRampToValueAtTime(0.5, ctx.currentTime + 4);
     this.t = 0;
@@ -94,6 +85,7 @@ export class Sound {
       const set = (this.feet[s] = []);
       for (let k = 0; k < 7; k++) later.unshift(() => { const d = footfall(s, ctx.sampleRate, Math.random), b = ctx.createBuffer(1, d.length, ctx.sampleRate); b.copyToChannel(d, 0); set.push(b); });
     }
+    later.push(() => { this.score = new Score(ctx, this.master, buf); });
     const next = () => { const job = later.shift(); if (job) { job(); setTimeout(next, 24); } };
     next();
   }
@@ -114,12 +106,14 @@ export class Sound {
     src.connect(g).connect(pan).connect(this.foot);
     src.start();
   }
+  // something went on in the tower: see happen.js
+  happen(what, how) { if (this.score && this.ctx.state === 'running') this.score.happen(what, how, this.at); }
   toggle() {
     this.on = !this.on;
     if (this.ctx) this.master.gain.linearRampToValueAtTime(this.on ? 0.5 : 0, this.ctx.currentTime + 0.6);
   }
   // at: the way under the walker, with how big and how open it is there
-  update(dt, at, speed) {
+  update(dt, at, mood) {
     if (!this.ctx || !at) return;
     this.t += dt;
     const ease = Math.min(1, dt * 1.5);
@@ -133,7 +127,7 @@ export class Sound {
     this.low.frequency.setTargetAtTime(140 + 520 * this.size + 160 * gust * this.size, now, 0.5);
     this.band.frequency.setTargetAtTime(300 + 700 * this.size * gust, now, 0.8);
     this.bandGain.gain.setTargetAtTime(0.08 + 0.3 * this.size * gust, now, 0.8);
-    this.drone.gain.setTargetAtTime(0.03 + 0.05 * (1 - this.size) + Math.min(0.02, speed * 0.001), now, 1);
+    if (this.score) this.score.update(dt, this.at, mood);
     const a = acoustics(this.at.size, this.at.open);
     this.tail = a.T;
     this.rooms.forEach((g, k) => g.gain.setTargetAtTime(a.mix[k], now, 0.25));

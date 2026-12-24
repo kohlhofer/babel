@@ -3,13 +3,14 @@
 // time, and forgotten behind them.
 import * as THREE from 'three';
 import { clamp, lerp } from './rng.js';
-import { NPL, lightUniforms, stoneMaterial, birdMaterial, beamMaterial } from './materials.js';
+import { NPL, lightUniforms, stoneMaterial, birdMaterial } from './materials.js';
 import { SunShadow } from './shadow.js';
 import { Builder, Room } from './build.js';
 import { FIELDS } from './walk.js';
 export { Room };
 
 const BIRD = [-0.9, 0, 0, 0, 0, 0.3, 0, 0, -0.3, 0.9, 0, 0, 0, 0, -0.3, 0, 0, 0.3];
+export const SKY_LEVEL = 0.62; // the open sky is painted under full white, so that the sun can be brighter
 const SLICE = 40000; // triangles brought in per frame
 
 function meshGeometry(c) {
@@ -28,9 +29,19 @@ class LiveRoom {
     this.disposables = [];
     this._sel = [];
     const U = (this.uniforms = lightUniforms(shared));
+    // the room's own colours, at the hour and in the weather it is reached in
+    const T = this.tone, by = (c, t) => [c[0] * t[0], c[1] * t[1], c[2] * t[2]];
+    this.fog = [...by(this.fog, T.fog), this.fog[3] * (this.climate.air === 'clear' ? 1 : T.open ? 2.6 : 1.25)];
+    if (T.open) for (let k = 0; k < 3; k++) this.fog[k] *= SKY_LEVEL;
+    this.keyCol = by(this.keyCol, T.key);
+    for (const l of this.lights) l.c = by(l.c, T.key);
     U.uFog.value.fromArray(this.fog);
-    U.uAmbS.value.fromArray(this.ambS);
-    U.uAmbG.value.fromArray(this.ambG);
+    U.uAmbS.value.fromArray(by(this.ambS, T.amb));
+    U.uAmbG.value.fromArray(by(this.ambG, T.amb));
+    U.uDay.value.fromArray(T.day);
+    U.uWet.value = T.wet;
+    U.uSnow.value = this.climate.air === 'snow' ? 1 : 0;
+    U.uGateOut.value.fromArray(this.exit);
     U.uKeyDir.value.fromArray(this.keyDir).normalize();
     U.uKeyCol.value.fromArray(this.keyCol);
     U.uSeed.value = this.seed;
@@ -38,10 +49,11 @@ class LiveRoom {
     U.uFogUp.value.fromArray(this.fogUp);
     U.uFogDn.value.fromArray(this.fogDn);
     U.uFogH.value = this.fogH;
-    if (this.sea) { U.uSea.value.set(this.sea, 1, this.seaSoft); U.uSeaCol.value.fromArray(this.seaCol); }
+    if (this.sea) { U.uSea.value.set(this.sea, 1, this.seaSoft); U.uSeaCol.value.fromArray(by(this.seaCol, T.open ? T.fog.map((v) => v * SKY_LEVEL) : T.fog)); }
     this.stone = stoneMaterial(U);
     this.disposables.push(this.stone);
     this.shadow = null;
+    this.startle = { value: 0 }; // 0 at rest, 1 all of them up
     this.ready = false;
     this.shared = shared;
   }
@@ -82,27 +94,20 @@ class LiveRoom {
       g.setAttribute('iC', new THREE.InterleavedBufferAttribute(ib, 4, 0));
       g.setAttribute('iPar', new THREE.InterleavedBufferAttribute(ib, 4, 4));
       g.instanceCount = this.birds.length / 8;
-      this.add(g, birdMaterial({ uCam: U.uCam, uFog: U.uFog, uTime: this.shared.uTime }));
+      this.add(g, birdMaterial({ uCam: U.uCam, uFog: U.uFog, uTime: this.shared.uTime, uStartle: this.startle }));
     }
-    if (this.beams) {
-      const g = new THREE.BufferGeometry(), b = this.beams;
-      g.setAttribute('position', new THREE.BufferAttribute(b.p, 3));
-      g.setAttribute('normal', new THREE.BufferAttribute(b.n, 3));
-      g.setAttribute('color', new THREE.BufferAttribute(b.c, 4));
-      g.setIndex(new THREE.BufferAttribute(b.i, 1));
-      this.add(g, beamMaterial(U), false, 9);
-    }
-    this.water = this.birds = this.beams = null;
+    this.water = this.birds = null;
     return (this.ready = true);
   }
 
   // per frame: place relative to the camera, pick the lights that matter
-  frame(cam) {
+  frame(cam, lamps) {
     const o = this.origin;
     this.group.position.set(o.x - cam.x, o.y - cam.y, o.z - cam.z);
     const U = this.uniforms;
     const lx = cam.x - o.x, ly = cam.y - o.y, lz = cam.z - o.z;
     U.uCam.value.set(lx, ly, lz);
+    if (lamps) for (let k = 0; k < 2; k++) { const l = lamps[k]; U.uLamp.value[k].set(l.x - o.x, l.y - o.y, l.z - o.z, l.reach); U.uLampC.value[k].set(l.c[0] * l.on, l.c[1] * l.on, l.c[2] * l.on); }
     const L = this.lights;
     if (L.length) {
       for (const l of L) {
@@ -159,7 +164,9 @@ export class World {
     this.eye = { x: 0, y: 0, z: 0 };
     this.onStep = null;
     this.travelled = 0;
-    const plan = { only: opts.only, startX: opts.startX };
+    // two lamps at most in the whole tower: the walker's, and somebody else's
+    this.lamps = [0, 1].map(() => ({ x: 0, y: 0, z: 0, reach: 20, on: 0, c: [1, 0.56, 0.24] }));
+    const plan = { only: opts.only, startX: opts.startX, hour: opts.hour, air: opts.air };
     if (opts.worker) {
       this.ready = new Promise((resolve, reject) => {
         opts.worker.onerror = (e) => reject(new Error(e.message || 'the builder stopped'));
@@ -230,7 +237,7 @@ export class World {
   attr(u) {
     const i = Math.floor(u), t = u - i;
     const b = this._n(i), c = this._n(i + 1);
-    return { speed: lerp(b.speed, c.speed, t), yaw: lerp(b.yaw, c.yaw, t), pitch: lerp(b.pitch, c.pitch, t), wander: lerp(b.wander, c.wander, t), rough: lerp(b.rough, c.rough, t), slope: lerp(b.slope, c.slope, t), size: lerp(b.size, c.size, t), open: lerp(b.open, c.open, t), surf: b.surf, room: b.room };
+    return { speed: lerp(b.speed, c.speed, t), yaw: lerp(b.yaw, c.yaw, t), pitch: lerp(b.pitch, c.pitch, t), wander: lerp(b.wander, c.wander, t), rough: lerp(b.rough, c.rough, t), slope: lerp(b.slope, c.slope, t), size: lerp(b.size, c.size, t), open: lerp(b.open, c.open, t), awe: lerp(b.awe, c.awe, t), surf: b.surf, room: b.room };
   }
 
   // Weight goes from foot to foot: the head sinks a little as each one lands and
@@ -245,13 +252,14 @@ export class World {
     if (Math.floor(p) > was && this.onStep) this.onStep({ side: Math.floor(p) % 2 ? 1 : -1, speed: v, ...at });
   }
 
+  roomAfter(room) { return this.rooms.find((r) => r.serial === room.serial + 1) || null; }
   get currentRoom() {
     const s = this._n(Math.floor(this.u)).room;
     return this.rooms.find((r) => r.serial === s) || this.rooms[0];
   }
   update(dt, speedScale) {
     const at = this.attr(this.u);
-    this.speed += (at.speed * speedScale - this.speed) * Math.min(1, dt * 1.6);
+    this.speed += (at.speed * speedScale - this.speed) * Math.min(1, dt * (speedScale ? 1.6 : 3));
     const u0 = this.u;
     this.u = this.advance(this.u, this.speed * dt);
     if (this.u > u0) this.travelled += this.speed * dt;
@@ -278,7 +286,7 @@ export class World {
     // and they would stand inside one another
     const curRoom = this.currentRoom;
     for (const r of this.rooms) {
-      r.frame(this.eye);
+      r.frame(this.eye, this.lamps);
       r.group.visible = !(r.name === 'exterior' && curRoom && curRoom.name === 'exterior' && r !== curRoom);
     }
   }

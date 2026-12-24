@@ -103,7 +103,6 @@ function lightWell(R, hw, sp, wd, wx) {
   for (let y = yb + 9; y < yt - 9; y += rng.r(11, 24)) if (Math.abs(y - 8) > 21) deck(y, rng.r(-wd + 3, wd - 3), rng.r(1.2, 2.4));
   g.quad([-wx, yt, zb2], [wx, yt, zb2], [wx, yt, za2], [-wx, yt, za2], DAY, MAT.EMISSIVE, 2.2);
   const c = g.pt(0, 0, 0), rr = Math.min(wx, wd), d = R.keyDir;
-  R.beam([c[0] + d[0] * 50, 50, c[2] + d[2] * 50], [-d[0], -1, -d[2]], rr * 0.6, rr * 0.7, 120, DAY, 0.24);
   R.light(c[0], 14, c[2], mulc(R.keyCol, 0.3), 46, 300);
   R.flock(c[0], rng.r(24, 50), c[2], rr * 0.7, rng.i(4, 10));
   R.fog[3] = 1 / rng.r(380, 520);

@@ -91,7 +91,6 @@ export function openSky(R, x, y, z, r, floorY, o = {}) {
   const px = x + (d[0] / d[1]) * t * 0.5, pz = z + (d[2] / d[1]) * t * 0.5;
   g.quad([px - q, y + t, pz - q], [px + q, y + t, pz - q], [px + q, y + t, pz + q], [px - q, y + t, pz + q], DAY, MAT.EMISSIVE, 2.6);
   const dir = [-d[0] / l, -d[1] / l, -d[2] / l], len = Math.min(700, H / Math.max(0.2, -dir[1]));
-  R.beam([x, y - 0.5, z], dir, r * 0.92, r * 1.02, len, mixc(R.keyCol, DAY, 0.3), (o.beam || 0.24));
   const lx = x + dir[0] * len, lz = z + dir[2] * len, s = R.site;
   const cx = s ? clamp(lx, s.x0 + 4, s.x1 - 4) : lx, cz = s ? clamp(lz, s.zb + 4, s.za - 4) : lz;
   R.light(cx, floorY + Math.min(14, H * 0.3), cz, mulc(R.keyCol, o.bounce || 0.34), Math.min(130, r * 3 + H * 0.35 + 14), 900);

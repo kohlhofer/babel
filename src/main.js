@@ -1,9 +1,13 @@
 import * as THREE from 'three';
-import { World } from './world.js';
-import { FAR, skyMaterial, compositeMaterial, lightUniforms, stoneMaterial, birdMaterial, beamMaterial } from './materials.js';
+import { World, SKY_LEVEL } from './world.js';
+import { FAR, skyMaterial, lightUniforms, stoneMaterial, birdMaterial } from './materials.js';
+import { Plate } from './plate.js';
+import { Air } from './air.js';
+import { Happenings } from './happen.js';
 import { wobble, clamp } from './rng.js';
 import { Sound } from './sound.js';
 import { AHEAD } from './walk.js';
+import { SunShadow } from './shadow.js';
 
 const params = new URLSearchParams(location.search);
 const canvas = document.getElementById('c');
@@ -25,7 +29,7 @@ renderer.setClearColor(0x000000, 1);
 renderer.getContext().getExtension('EXT_color_buffer_float');
 renderer.getContext().getExtension('EXT_color_buffer_half_float');
 
-const shared = { uTime: { value: 0 }, uProj: { value: 800 } };
+const shared = { uTime: { value: 0 }, uProj: { value: 800 }, uFlash: { value: 0 } };
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(70, 1, 0.25, FAR);
 camera.rotation.order = 'YXZ';
@@ -41,17 +45,13 @@ const seed = params.has('seed') ? parseInt(params.get('seed'), 10) : (Date.now()
 // stills and skips step through time in one go, so they build in place
 const inPlace = params.has('sheet') || params.has('skip');
 const worker = inPlace ? null : new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-const world = new World(scene, shared, seed, { renderer, worker, only: params.get('only'), startX: params.has('x') ? parseFloat(params.get('x')) : null });
+const world = new World(scene, shared, seed, { renderer, worker, only: params.get('only'), startX: params.has('x') ? parseFloat(params.get('x')) : null, hour: params.has('hour') ? parseFloat(params.get('hour')) : null, air: params.get('air') });
 
 // ---- render targets and the ink pass
-let rt = null;
-const post = new THREE.Scene();
-const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-const comp = compositeMaterial(shared);
-const tri = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3)), comp);
-tri.frustumCulled = false;
-post.add(tri);
-if (params.has('ink')) comp.uniforms.uInk.value = parseFloat(params.get('ink'));
+const plate = new Plate(renderer, shared);
+const look = plate.out.uniforms;
+const air = new Air(scene, plate, shared);
+if (params.has('ink')) look.uInk.value = parseFloat(params.get('ink'));
 
 let quality = params.has('q') ? parseFloat(params.get('q')) : 1;
 function resize(fw, fh) {
@@ -62,18 +62,10 @@ function resize(fw, fh) {
   const w = Math.max(2, Math.floor(cw * dpr)), h = Math.max(2, Math.floor(ch * dpr));
   renderer.setPixelRatio(1);
   renderer.setSize(w, h, false);
-  if (rt) rt.dispose();
-  rt = new THREE.WebGLRenderTarget(w, h, { count: 2, type: THREE.HalfFloatType, depthBuffer: true, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, samples: params.has('msaa') ? parseInt(params.get('msaa'), 10) : 4 });
-  rt.textures[0].minFilter = rt.textures[0].magFilter = THREE.LinearFilter;
-  comp.uniforms.tC.value = rt.textures[0];
-  comp.uniforms.tN.value = rt.textures[1];
-  comp.uniforms.uRes.value.set(w, h);
-  comp.uniforms.uScale.value = Math.max(1, h / 1000);
+  plate.size(w, h, params.has('msaa') ? parseInt(params.get('msaa'), 10) : 4);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
-  const th = Math.tan((camera.fov * Math.PI) / 360);
-  comp.uniforms.uTan.value.set(th * camera.aspect, th);
-  shared.uProj.value = h / (2 * th);
+  plate.aim(camera);
 }
 window.addEventListener('resize', () => resize());
 resize();
@@ -83,21 +75,27 @@ resize();
 {
   const U = lightUniforms(shared), g = new THREE.BufferGeometry(), warm = new THREE.Group();
   for (const [name, n] of [['position', 3], ['normal', 3], ['uv', 2], ['color', 4], ['aMat', 2], ['iC', 4], ['iPar', 4]]) g.setAttribute(name, new THREE.BufferAttribute(new Float32Array(3 * n), n));
-  for (const m of [stoneMaterial(U), stoneMaterial(U, true), birdMaterial({ uCam: U.uCam, uFog: U.uFog, uTime: shared.uTime }), beamMaterial(U)]) { const q = new THREE.Mesh(g, m); q.frustumCulled = false; warm.add(q); }
+  for (const m of [stoneMaterial(U), stoneMaterial(U, true), birdMaterial({ uCam: U.uCam, uFog: U.uFog, uTime: shared.uTime, uStartle: { value: 0 } })]) { const q = new THREE.Mesh(g, m); q.frustumCulled = false; warm.add(q); }
   scene.add(warm);
-  renderer.setRenderTarget(rt);
-  renderer.render(scene, camera);
-  renderer.setRenderTarget(null);
-  renderer.render(post, postCam);
+  // a depth texture for the sun has to exist before anything that reads one can run
+  const none = SunShadow.take();
+  none.begin(renderer, [0, 1, 0], [-1, -1, -1, 1, 1, 1], 1);
+  U.uSh.value = plate.sun.uSunA.value = plate.sun.uSunB.value = none.depth;
+  none.give();
+  plate.draw(scene, camera, 1);
+  plate.fresh = true;
   scene.remove(warm);
 }
 
 // ---- the traveller's gaze
-const gaze = { yaw: 0, pitch: 0, roll: 0, userYaw: 0, userPitch: 0, tYaw: 0, tPitch: 0, idle: 99, init: false };
+const gaze = { yaw: 0, pitch: 0, roll: 0, userYaw: 0, userPitch: 0, tYaw: 0, tPitch: 0, idle: 99, init: false, fov: 70 };
 let speedScale = params.has('still') ? 0 : 1;
-let paused = false;
+let paused = false, held = false, holdTimer = 0;
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const sound = new Sound();
 world.onStep = (s) => sound.step(s);
+const happen = new Happenings(seed, (what, how) => sound.happen(what, how));
+let awe = 0;
 
 function pointer(x, y) {
   gaze.tYaw = -(x / window.innerWidth - 0.5) * 1.9;
@@ -105,14 +103,16 @@ function pointer(x, y) {
   gaze.idle = 0;
 }
 window.addEventListener('pointermove', (e) => pointer(e.clientX, e.clientY));
-window.addEventListener('pointerdown', () => sound.start());
+// press and hold to stand still for as long as you like
+window.addEventListener('pointerdown', () => { sound.start(); clearTimeout(holdTimer); holdTimer = setTimeout(() => { held = true; }, 220); });
+for (const e of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(e, () => { clearTimeout(holdTimer); held = false; });
 window.addEventListener('keydown', (e) => {
   sound.start();
   if (e.key === ' ') { paused = !paused; e.preventDefault(); }
   else if (e.key === 'ArrowUp') speedScale = clamp(speedScale * 1.5 || 0.5, 0, 12);
   else if (e.key === 'ArrowDown') speedScale = clamp(speedScale / 1.5, 0.1, 12);
   else if (e.key === 'f') { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.(); }
-  else if (e.key === 'i') comp.uniforms.uInk.value = comp.uniforms.uInk.value > 0.5 ? 0 : 1;
+  else if (e.key === 'i') look.uInk.value = look.uInk.value > 0.5 ? 0 : 1;
   else if (e.key === 'm') sound.toggle();
   else if (e.key === 'l') logEl.classList.toggle('on');
 });
@@ -125,13 +125,12 @@ const angDiff = (a, b) => {
   if (d < -Math.PI) d += Math.PI * 2;
   return d;
 };
-const viewRot = new THREE.Matrix4();
 let simTime = 0;
 
 function step(dt) {
   simTime += dt;
   shared.uTime.value = simTime % 10000;
-  world.update(dt, paused ? 0 : speedScale);
+  world.update(dt, paused || held ? 0 : speedScale);
   world.pos(world.u, P);
   world.pos(world.advance(world.u, AHEAD), A);
   const at = world.attr(world.u);
@@ -141,12 +140,13 @@ function step(dt) {
     yawT = Math.atan2(-dx, -dz);
     pitchT = Math.atan2(dy, Math.hypot(dx, dz));
   }
-  gaze.idle += dt;
+  gaze.idle = held ? 0 : gaze.idle + dt;
+  awe += (at.awe - awe) * (1 - Math.exp(-dt * 0.8));
   const k = gaze.idle > 5 ? 0 : 1;
   gaze.userYaw += (gaze.tYaw * k - gaze.userYaw) * Math.min(1, dt * 1.6);
   gaze.userPitch += (gaze.tPitch * k - gaze.userPitch) * Math.min(1, dt * 1.6);
   const yawGoal = yawT + at.yaw + wobble(simTime, 1) * 0.55 * at.wander + gaze.userYaw;
-  const pitchGoal = clamp(pitchT * 0.75 + at.pitch + (wobble(simTime, 2) * 0.22 + 0.07) * at.wander - 0.13 * at.rough + gaze.userPitch, -1.45, 1.45);
+  const pitchGoal = clamp(pitchT * 0.75 + at.pitch + (wobble(simTime, 2) * 0.22 + 0.07) * at.wander - 0.13 * at.rough * (1 - awe) + (world.currentRoom.tone.open ? 0.04 : 0.2) * awe + gaze.userPitch, -1.45, 1.45);
   if (!gaze.init) { gaze.yaw = yawGoal; gaze.pitch = pitchGoal; gaze.init = true; }
   const f = 1 - Math.exp(-dt * 1.5);
   const dyaw = angDiff(yawGoal, gaze.yaw) * f;
@@ -154,8 +154,38 @@ function step(dt) {
   gaze.pitch += (pitchGoal - gaze.pitch) * f;
   const rollGoal = clamp((-dyaw / Math.max(dt, 1e-3)) * 0.06, -0.03, 0.03);
   gaze.roll += (rollGoal - gaze.roll) * Math.min(1, dt * 1.5);
-  camera.rotation.set(gaze.pitch, gaze.yaw, gaze.roll + 0.0022 * (1 + at.rough) * world.gait * Math.sin(Math.PI * world.stride));
+  // breath, and the ground when it moves
+  const rest = 1 - world.gait, br = Math.sin(simTime * 1.35) * (0.0022 + 0.003 * rest), sh = calm ? 0 : happen.shake;
+  const jx = sh * 0.006 * (Math.sin(simTime * 53) + Math.sin(simTime * 37.7 + 2)), jy = sh * 0.005 * (Math.sin(simTime * 47.3 + 1) + Math.sin(simTime * 31.1));
+  camera.rotation.set(gaze.pitch + br + jx - 0.0035 * world.gait * Math.cos(2 * Math.PI * world.stride), gaze.yaw + jy, gaze.roll + jx * 0.6 + 0.0034 * (1 + at.rough) * world.gait * Math.sin(Math.PI * world.stride));
+  // the view opens as the walker stops to take a place in, and draws in where walls are close
+  const fov = 70 + 7 * awe - 3 * clamp((9 - at.size) / 6, 0, 1);
+  gaze.fov += (fov - gaze.fov) * (1 - Math.exp(-dt * 0.7));
+  camera.fov = gaze.fov;
+  camera.updateProjectionMatrix();
   camera.updateMatrixWorld();
+
+  const room = world.currentRoom, eye = world.eye, L = world.lamps[0];
+  happen.update(dt, world, room);
+  // the lamp hangs from the right hand and swings with the stride
+  const sw = 0.07 * world.gait * Math.sin(Math.PI * world.stride + 0.6), c = Math.cos(gaze.yaw), s = Math.sin(gaze.yaw), ox = 0.42 + sw, oz = -0.55;
+  L.x = eye.x + c * ox + s * oz; L.y = eye.y - 0.5 + Math.abs(sw) * 0.3; L.z = eye.z - s * ox + c * oz;
+  for (const r of world.rooms) r.frame(eye, world.lamps); // the lamps have moved since the world last looked
+  shared.uFlash.value = happen.flash * (calm ? 0.25 : 1);
+  air.uniforms.uDust.value = happen.dust;
+  air.uniforms.uWind.value = 1 + 0.8 * Math.sin(simTime * 0.23) * Math.sin(simTime * 0.071 + 1);
+  plate.shafts.uniforms.uDust.value = happen.dust;
+  look.uNight.value += (room.tone.night - look.uNight.value) * (1 - Math.exp(-dt * 0.35));
+  look.uDim.value += (room.tone.dim - look.uDim.value) * (1 - Math.exp(-dt * 0.35));
+  look.uAwe.value = awe;
+}
+
+function draw(dt) {
+  const room = world.currentRoom, next = world.roomAfter(room);
+  updateSky();
+  plate.light(world, room, next, world.eye);
+  air.update(world, room, next, world.eye);
+  plate.draw(scene, camera, dt);
 }
 
 function updateSky() {
@@ -172,7 +202,11 @@ function updateSky() {
   U.uSunCol.value.fromArray(s.sunCol);
   U.uCloud.value.fromArray(s.cloud);
   U.uCloudSh.value.fromArray(s.cloudSh);
-  U.uCover.value = s.cover;
+  U.uCover.value = room.climate.air === 'clear' ? 0.36 + (s.cover - 0.38) * 0.55 : 0.14;
+  U.uWetSky.value = room.climate.air === 'clear' ? 0 : 1;
+  U.uTint.value.fromArray(room.tone.sky);
+  U.uNight.value = room.tone.night;
+  U.uLevel.value = SKY_LEVEL;
   U.uSeaH.value = Math.max(200, s.seaH + (world.cam.y - room.origin.y));
   U.uCamXZ.value.set(world.cam.x % 200000, world.cam.z % 200000);
 }
@@ -193,16 +227,10 @@ function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   step(dt);
-  updateSky();
   fade = Math.min(1, fade + dt / 3.5);
-  comp.uniforms.uFade.value = fade * fade * (3 - 2 * fade);
-  viewRot.copy(camera.matrixWorld).invert();
-  comp.uniforms.uViewRot.value.setFromMatrix4(viewRot);
-  renderer.setRenderTarget(rt);
-  renderer.render(scene, camera);
-  renderer.setRenderTarget(null);
-  renderer.render(post, postCam);
-  sound.update(dt, world.attr(world.u), world.speed);
+  look.uFade.value = fade * fade * (3 - 2 * fade);
+  draw(dt);
+  sound.update(dt, world.attr(world.u), { night: look.uNight.value, air: world.currentRoom.climate.air, water: world.currentRoom.mirror !== null, awe, paused: paused || held });
 
   frames++;
   fpsT += dt;
@@ -229,7 +257,7 @@ function frame(now) {
     if (params.has('fps')) console.log(`FPS ${fps.toFixed(1)} room ${world.currentRoom.name} q ${quality.toFixed(2)} size ${renderer.domElement.width}x${renderer.domElement.height}`);
     if (logEl.classList.contains('on')) {
       const r = world.currentRoom;
-      logEl.textContent = `${r.name} · room ${r.serial} · ${(world.travelled / 1000).toFixed(1)} km walked · ${Math.round(world.cam.y)} m · ${fps.toFixed(0)} fps · seed ${seed}`;
+      logEl.textContent = `${r.name} · room ${r.serial} · ${(world.travelled / 1000).toFixed(1)} km walked · ${Math.round(world.cam.y)} m · ${fps.toFixed(0)} fps · ${String(Math.floor(((r.climate.hour + 0.25) % 1) * 24)).padStart(2, '0')}h ${r.climate.air} · seed ${seed}`;
     }
   }
 }
@@ -247,17 +275,12 @@ if (params.has('sheet')) {
   resize(cw, ch);
   let t = 0;
   fade = 1;
-  comp.uniforms.uFade.value = 1;
+  look.uFade.value = 1;
   times.forEach((tt, i) => {
     while (t < tt) { step(0.1); t += 0.1; }
     for (let k = 0; k < 12; k++) step(0.1), t += 0.1;
-    updateSky();
-    viewRot.copy(camera.matrixWorld).invert();
-    comp.uniforms.uViewRot.value.setFromMatrix4(viewRot);
-    renderer.setRenderTarget(rt);
-    renderer.render(scene, camera);
-    renderer.setRenderTarget(null);
-    renderer.render(post, postCam);
+    plate.fresh = true;
+    draw(0.1);
     const x = (i % cols) * cw, y = Math.floor(i / cols) * ch;
     ctx.drawImage(renderer.domElement, x, y, cw, ch);
     if (params.has('score')) {
@@ -275,7 +298,7 @@ if (params.has('sheet')) {
     }
     ctx.fillStyle = '#000'; ctx.fillRect(x, y, 150, 16);
     ctx.fillStyle = '#fff'; ctx.font = '11px monospace';
-    ctx.fillText(`${Math.round(tt)}s ${world.currentRoom.name} #${world.currentRoom.serial}`, x + 3, y + 12);
+    ctx.fillText(`${Math.round(tt)}s ${world.currentRoom.name} #${world.currentRoom.serial} h${world.currentRoom.climate.hour.toFixed(2)} ${world.currentRoom.climate.air[0]}${awe > 0.5 ? ' *' : ''}`, x + 3, y + 12);
   });
   veil.style.display = 'none';
   veil.classList.add('gone');
@@ -285,4 +308,4 @@ if (params.has('sheet')) {
 }
 if (params.has('log')) logEl.classList.add('on');
 if (params.has('nt')) veil.style.display = 'none';
-window.__babel = { world, renderer, camera, seed };
+window.__babel = { happen, plate, sound, world, renderer, camera, seed };

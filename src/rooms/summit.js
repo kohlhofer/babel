@@ -9,7 +9,7 @@ import { facadeBox } from './arch.js';
 export function* summit(R) {
   const rng = R.rng, g = R.g;
   palette(R);
-  const sky = (R.sky = skyPalette(rng));
+  const sky = (R.sky = skyPalette(rng, R.climate.hour, R.climate.air));
   sky.seaH = 60;
   R.fog = [sky.hor[0], sky.hor[1], sky.hor[2], 1 / rng.r(700, 1100)];
   R.fogUp = [sky.zen[0] / sky.hor[0] * 0.5 + 0.5, sky.zen[1] / sky.hor[1] * 0.5 + 0.5, sky.zen[2] / sky.hor[2] * 0.5 + 0.5];

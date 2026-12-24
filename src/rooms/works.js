@@ -39,7 +39,6 @@ export function* works(R) {
   g.quad([hx0, y1, hz0], [hx1, y1, hz0], [hx1, y1 + up, hz0], [hx0, y1 + up, hz0], R.stone, MAT.MASONRY);
   R.bounds[4] = y1 + up; R.sunAbove = 10;
   const hcx = (hx0 + hx1) / 2, hcz = (hz0 + hz1) / 2, hr = Math.min(hx1 - hx0, hz1 - hz0) * 0.42, kd = R.keyDir;
-  R.beam([hcx + kd[0] * 20, y1 + 20, hcz + kd[2] * 20], [-kd[0], -1, -kd[2]], hr, hr * 1.1, H + 26, DAY, 0.24);
   R.light(hcx - kd[0] * H, y0 + 14, hcz - kd[2] * H, mulc(R.keyCol, 0.3), 70, 500);
   for (let k = 0; k < 14; k++) {
     const yy = y1 + rng.r(1, up - 3), alongX = rng.chance(0.5);

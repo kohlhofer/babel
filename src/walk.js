@@ -6,7 +6,7 @@ import { clamp, lerp, mulc } from './rng.js';
 import { PORTAL, tuft } from './rooms/common.js';
 
 export const DS = 0.25; // metres between points
-export const FIELDS = ['x', 'y', 'z', 'speed', 'yaw', 'pitch', 'wander', 'surf', 'rough', 'slope', 'size', 'open'];
+export const FIELDS = ['x', 'y', 'z', 'speed', 'yaw', 'pitch', 'wander', 'surf', 'rough', 'slope', 'size', 'open', 'awe'];
 export const SURF = { stone: 0, wood: 1, grass: 2, wet: 3, grit: 4 };
 export const AHEAD = 9; // metres ahead the walker looks to see where the way goes
 export const PACE = 2.5; // a long unhurried stride, in metres a second
@@ -251,14 +251,34 @@ export function* lay(R) {
   void rng;
 }
 
+// The place in a great room where whoever comes in would stop and look up: early
+// on, on level clear footing, where the walls stand furthest off. The walk slows
+// there to almost nothing. Returns the point's index, or -1.
+const STAND = 2.6; // metres to either side over which the pace is lost and found again
+function marvel(R) {
+  const S = R.steps, W = R.ways, n = S.length - 1, per = 1 / DS;
+  if (R.plain || !R.def.big || n * DS < 60) return -1;
+  let best = -1, top = 0;
+  for (let i = Math.round(17 * per); i < n * 0.6; i++) {
+    const s = S[i], k = clamp(Math.floor(s.w), 0, W.length - 2), a = W[k], b = W[k + 1], t = clamp(s.w - k, 0, 1);
+    if (Math.abs(s.slope) > 0.05 || s.rough > 0.3) continue;
+    const size = lerp(a.size, b.size, t) * (1 + 0.5 * lerp(a.open, b.open, t)) * (1 - 0.35 * (i / n)); // sooner rather than later
+    if (size > top) { top = size; best = i; }
+  }
+  return best;
+}
+
 // One row per point, ready to hand over. The gaze fades to straight ahead at the
 // doors: a sideways glance in a portal is a wall in the face.
 export function pack(R) {
-  const S = R.steps, W = R.ways, F = FIELDS.length, n = S.length - 1, out = new Float32Array(n * F);
+  const S = R.steps, W = R.ways, F = FIELDS.length, n = S.length - 1, out = new Float32Array(n * F), stop = marvel(R);
+  R.lasts = 0;
   for (let i = 0; i < n; i++) { // the last point is the next room's first
     const s = S[i], k = clamp(Math.floor(s.w), 0, W.length - 2), t = clamp(s.w - k, 0, 1), a = W[k], b = W[k + 1], mix = (f) => lerp(a[f], b[f], t);
     const q = clamp((Math.min(i, n - i) * DS - 4) / 12, 0, 1), f = q * q * (3 - 2 * q);
-    out.set([s.x, s.y + EYE, s.z, s.speed, mix('yaw') * f, mix('pitch') * f, mix('wander') * (0.25 + 0.75 * f), s.surf, s.rough, s.slope, mix('size'), mix('open')], i * F);
+    const near = stop < 0 ? 0 : clamp(1 - Math.max(0, Math.abs(i - stop) * DS - 0.7) / STAND, 0, 1), awe = near * near * (3 - 2 * near), speed = lerp(s.speed, 0.2, awe);
+    R.lasts += DS / speed;
+    out.set([s.x, s.y + EYE, s.z, speed, mix('yaw') * f, mix('pitch') * f, mix('wander') * (0.25 + 0.75 * f), s.surf, s.rough, s.slope, mix('size'), mix('open'), awe], i * F);
   }
   return out;
 }

@@ -4,6 +4,7 @@ import { MAT } from '../geo.js';
 import { clamp, lerp, mulc, mixc } from '../rng.js';
 import { VOID, opening, facade, facadeBetween, moulding, plinth, parapet, portalFrame, ringArch, column } from './arch.js';
 import { scaffold, shack, tarp, rubble, leavings } from './ruin.js';
+import { hourSky } from '../climate.js';
 export { column, scaffold, shack, tarp, rubble };
 
 // The way leads up the tower, nearly always.
@@ -632,15 +633,16 @@ export function crane(R, x, y, z, s = 1, rot = 0) {
 }
 
 // What the open air looks like, for rooms that can see it.
-export function skyPalette(rng) {
+export function skyPalette(rng, hour, air) {
   const kinds = {
     noon: { zen: [0.2, 0.38, 0.66], hor: [0.78, 0.83, 0.86], sunCol: [1.0, 0.95, 0.8], cloud: [0.98, 0.97, 0.94], cloudSh: [0.62, 0.68, 0.76], el: [0.5, 0.9], key: [1.0, 0.94, 0.8] },
     gold: { zen: [0.3, 0.4, 0.58], hor: [0.95, 0.74, 0.46], sunCol: [1.0, 0.7, 0.35], cloud: [1.0, 0.86, 0.62], cloudSh: [0.6, 0.5, 0.52], el: [0.12, 0.3], key: [1.0, 0.72, 0.42] },
     rose: { zen: [0.3, 0.32, 0.52], hor: [0.93, 0.62, 0.55], sunCol: [1.0, 0.55, 0.4], cloud: [0.98, 0.76, 0.7], cloudSh: [0.5, 0.42, 0.55], el: [0.06, 0.2], key: [1.0, 0.62, 0.5] },
     pale: { zen: [0.62, 0.68, 0.72], hor: [0.88, 0.88, 0.84], sunCol: [0.9, 0.88, 0.8], cloud: [0.95, 0.95, 0.93], cloudSh: [0.68, 0.7, 0.72], el: [0.4, 0.8], key: [0.8, 0.8, 0.76] },
     dusk: { zen: [0.1, 0.13, 0.26], hor: [0.62, 0.42, 0.4], sunCol: [0.9, 0.4, 0.25], cloud: [0.6, 0.45, 0.48], cloudSh: [0.22, 0.2, 0.3], el: [0.02, 0.1], key: [0.7, 0.4, 0.34] },
+    moon: { zen: [0.2, 0.32, 0.58], hor: [0.4, 0.52, 0.68], sunCol: [0.8, 0.88, 1.0], cloud: [0.62, 0.72, 0.86], cloudSh: [0.2, 0.26, 0.38], el: [0.4, 0.8], key: [0.9, 0.95, 1.0] },
   };
-  const name = rng.pick(Object.keys(kinds));
+  const any = rng.pick(Object.keys(kinds)), name = hour === undefined ? any : hourSky(hour);
   const k = kinds[name];
   const el = rng.r(k.el[0], k.el[1]);
   const az = rng.r(-1.0, 1.0); // sun always somewhere on the open side
@@ -648,7 +650,8 @@ export function skyPalette(rng) {
   return {
     name,
     zen: k.zen, hor: k.hor, sunCol: k.sunCol, cloud: k.cloud, cloudSh: k.cloudSh, key: k.key,
-    sun: [c * Math.cos(az), Math.sin(el), c * Math.sin(az)],
+    // under cloud the light comes from overhead, and so does what falls out of it
+    sun: air && air !== 'clear' ? [0.3 * Math.cos(az), 0.94, 0.3 * Math.sin(az)] : [c * Math.cos(az), Math.sin(el), c * Math.sin(az)],
     cover: rng.r(0.38, 0.62),
     seaH: rng.r(900, 2600),
   };
@@ -657,7 +660,7 @@ export function skyPalette(rng) {
 // Wall on the tower's skin (facing -x into the room) pierced by tall windows.
 export function skinWall(R, x, zA, zB, y0, y1, o = {}) {
   const g = R.g, rng = R.rng;
-  const sky = (R.sky = R.sky || skyPalette(rng));
+  const sky = (R.sky = R.sky || skyPalette(rng, R.climate.hour, R.climate.air));
   const len = zA - zB;
   // one window to each full bay between the ribs
   const ribs = o.at || evenly(zA, zB, o.gap || 30), n = ribs.length - 1, cell = ribs[0] - ribs[1];
@@ -699,12 +702,6 @@ export function skinWall(R, x, zA, zB, y0, y1, o = {}) {
   const kd = sky.sun;
   R.keyDir = [Math.max(0.25, kd[0]), Math.max(0.15, kd[1]), kd[2]];
   R.keyCol = mulc(sky.key, (o.key || 0.55) * 3.1);
-  // slanting shafts of daylight
-  const d = [-Math.max(0.35, kd[0]), -Math.max(0.2, kd[1]), -kd[2] * 0.6];
-  for (let k = 0; k < n; k++) {
-    const zc = mid(k);
-    R.beam([x - 2, (sill + spring + ww / 2) / 2, zc], d, ww * 0.45, ww * 0.8, Math.min(500, (y1 - y0) * 1.6), sky.key, o.beam || 0.22);
-  }
   return { n, cell, ww, sill, spring };
 }
 
