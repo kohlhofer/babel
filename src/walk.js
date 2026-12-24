@@ -63,7 +63,7 @@ function* footing(R, S) {
     if (t % 90000 === 0) yield;
     const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
     if (N[a + 1] < 0.35) continue;
-    if (M[I[t] * 2] === MAT.FOLIAGE && N[a + 1] < 0.99) continue;
+    { const m = M[I[t] * 2]; if (m === MAT.BARK || m === MAT.CLOTH || (m === MAT.FOLIAGE && N[a + 1] < 0.99)) continue; }
     const y0 = Math.min(p[a + 1], p[b + 1], p[c + 1]), y1 = Math.max(p[a + 1], p[b + 1], p[c + 1]);
     if (y1 < lo - 2 || y0 > hi + 2) continue;
     const x0 = Math.floor(Math.min(p[a], p[b], p[c])), x1 = Math.floor(Math.max(p[a], p[b], p[c])), z0 = Math.floor(Math.min(p[a + 2], p[b + 2], p[c + 2])), z1 = Math.floor(Math.max(p[a + 2], p[b + 2], p[c + 2]));

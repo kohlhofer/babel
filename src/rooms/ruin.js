@@ -1,6 +1,7 @@
 // What time did to it, and what the last people left: holes in the vaults
 // with daylight falling through, rubble under them, scaffolds nobody came
 // back for, and dwellings built into the walls, the corners and the works.
+import { hang } from './soft.js';
 import { MAT } from '../geo.js';
 import { clamp, lerp, mulc, mixc } from '../rng.js';
 import { VOID, windowBay, raggedRect, ringArch, moulding } from './arch.js';
@@ -206,14 +207,9 @@ export function ladder(R, a, b) {
 }
 // Cloth, both sides, its lower edge in rags.
 export function tarp(R, a, b, drop, col = null) {
-  const g = R.g, rng = R.rng, c = col || rng.pick(CLOTH), n = Math.max(3, Math.round(Math.hypot(b[0] - a[0], b[2] - a[2]) / 1.1));
-  let l0 = drop * rng.r(0.5, 1);
-  for (let k = 0; k < n; k++) {
-    const l1 = drop * rng.r(0.35, 1), t0 = k / n, t1 = (k + 1) / n, gone = rng.chance(0.1);
-    const P = (t, l) => [lerp(a[0], b[0], t) , lerp(a[1], b[1], t) - l - Math.sin(t * Math.PI) * drop * 0.06, lerp(a[2], b[2], t) + 0.12 * Math.sin(t * 19)];
-    if (!gone) { const q = [P(t0, l0), P(t1, rng.chance(0.3) ? l1 * 0.6 : l1), P(t1, 0), P(t0, 0)]; g.quad(q[0], q[1], q[2], q[3], c); g.quad(q[1], q[0], q[3], q[2], c); }
-    l0 = l1;
-  }
+  const g = R.g, rng = R.rng, c = col || rng.pick(CLOTH), n = Math.max(3, Math.round(Math.hypot(b[0] - a[0], b[2] - a[2]) / 1.1)), len = [drop * rng.r(0.5, 1)];
+  for (let k = 0; k < n; k++) { const l = drop * rng.r(0.35, 1); if (rng.chance(0.1)) len.push(l * 0.35); else len.push(rng.chance(0.3) ? l * 0.6 : l); }
+  hang(g, a, b, len, 0.11, () => c);
 }
 
 // --------------------------------------------------------------- dwellings
@@ -506,7 +502,7 @@ function* across(R, all) {
       if ((ca > 1.2 && cb > 1.2 && cc > 1.2) || (ca < 0.02 && cb < 0.02 && cc < 0.02)) continue;
       // leaves, timber and small stones may hang where they like
       const mat = m[I[t * 3] * 2];
-      if (mat === MAT.FOLIAGE || mat === MAT.WOOD || mat === MAT.EMISSIVE) continue;
+      if (mat === MAT.FOLIAGE || mat === MAT.WOOD || mat === MAT.BARK || mat === MAT.CLOTH || mat === MAT.EMISSIVE) continue;
       V[0] = p[a]; V[1] = p[a + 1]; V[2] = p[a + 2]; V[3] = p[b]; V[4] = p[b + 1]; V[5] = p[b + 2]; V[6] = p[c]; V[7] = p[c + 1]; V[8] = p[c + 2];
       if (Math.max(Math.abs(V[0] - V[3]), Math.abs(V[1] - V[4]), Math.abs(V[2] - V[5]), Math.abs(V[0] - V[6]), Math.abs(V[1] - V[7]), Math.abs(V[2] - V[8])) < 1.6) continue;
       lay();

@@ -1,3 +1,5 @@
+import { RNG } from './rng.js';
+
 // Geometry builder: everything in a room is pushed into one of these and
 // drawn in a single call. Units are metres. UVs are in metres too, so the
 // masonry drawn by the shader keeps its true size on every surface.
@@ -12,6 +14,8 @@ export const MAT = {
   ROOF: 7,
   WATER: 8,
   STEPS: 9,
+  BARK: 10,
+  CLOTH: 11,
 };
 
 const ICO = (() => {
@@ -326,8 +330,9 @@ export class Geo {
   }
 
   // Lumpy low-poly blob (tree crowns, boulders).
-  // Foliage is shaded as one round mass; the shader cuts the leaves.
+  // Foliage goes to crown() instead.
   blob(cx, cy, cz, rx, ry, rz, col, mat, aux, rng, detail = 1) {
+    if (mat === MAT.FOLIAGE) { for (let k = detail > 0 ? 42 : 12; k > 0; k--) rng.f(); this.crown(cx, cy, cz, rx, ry, rz, col); return; }
     let V = ICO.v.map((p) => p.slice());
     let F = ICO.f;
     if (detail > 0) {
@@ -353,13 +358,90 @@ export class Geo {
       return [cx + p[0] * rx * k, cy + p[1] * ry * k, cz + p[2] * rz * k];
     });
     for (const f of F) {
-      if (mat === MAT.FOLIAGE) {
-        const id = f.map((q) => { const w = W[q], n = V[q]; return this._v(w[0], w[1], w[2], n[0], n[1], n[2], w[0], w[1], col, mat, 1); });
-        this.i.push(id[0], id[1], id[2]);
-        continue;
-      }
       const sh = 0.85 + rng.f() * 0.3;
       this.tri(W[f[0]], W[f[1]], W[f[2]], [col[0] * sh, col[1] * sh, col[2] * sh], mat, aux);
+    }
+  }
+
+  // ---- what grew, or hangs ----
+  // One leaf: a pointed lozenge at p, facing f, lying along a (both unit), lit as n.
+  leaf(p, f, a, len, wid, n, col, aux, sway) {
+    const s = [a[1] * f[2] - a[2] * f[1], a[2] * f[0] - a[0] * f[2], a[0] * f[1] - a[1] * f[0]], w = wid / 2;
+    const at = (t, k, c) => this._v(p[0] + a[0] * len * t + s[0] * k, p[1] + a[1] * len * t + s[1] * k, p[2] + a[2] * len * t + s[2] * k, n[0], n[1], n[2], sway, t, c, MAT.FOLIAGE, aux);
+    const dark = [col[0] * 0.8, col[1] * 0.8, col[2] * 0.8];
+    const A = at(0, 0, dark), B = at(0.42, w, col), C = at(1, 0, col), D = at(0.42, -w, col);
+    this.i.push(A, B, C, A, C, D);
+  }
+
+  // A mass of leaves: several swellings round a dark heart, each leaf lit as part
+  // of the swelling it grows on, so that light falls on the crown and not on leaves.
+  crown(cx, cy, cz, rx, ry, rz, col) {
+    const rng = new RNG(Math.abs(Math.round(cx * 911 + cy * 3571 + cz * 7919)) + 1), R = Math.max(rx, rz), tall = ry > R * 1.2;
+    const dir = () => { const y = rng.r(-1, 1), a = rng.r(0, 6.2832), q = Math.sqrt(1 - y * y); return [q * Math.cos(a), y, q * Math.sin(a)]; };
+    const unit = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+    const lumps = Array.from({ length: 7 }, (_, k) => { const d = dir(); if (k < 5) d[1] = Math.abs(d[1]) * 0.9; return unit(d); });
+    const swell = (d) => { let m = -1, b = lumps[0]; for (const l of lumps) { const q = l[0] * d[0] + l[1] * d[1] + l[2] * d[2]; if (q > m) { m = q; b = l; } } return [0.78 + 0.3 * Math.max(0, (m - 0.55) / 0.45), b]; };
+    const heart = [col[0] * 0.5, col[1] * 0.55, col[2] * 0.6], ids = [];
+    const V = ICO.v.map((p) => p.slice()), F = [], mid = new Map();
+    const M = (a, b) => { const key = a < b ? a * 99 + b : b * 99 + a; if (!mid.has(key)) { mid.set(key, V.length); V.push(unit([V[a][0] + V[b][0], V[a][1] + V[b][1], V[a][2] + V[b][2]])); } return mid.get(key); };
+    for (const [p, q, r] of ICO.f) { const a = M(p, q), b = M(q, r), c = M(r, p); F.push([p, a, c], [q, b, a], [r, c, b], [a, b, c]); }
+    for (const d of V) { const k = swell(d)[0] * 0.86; ids.push(this._v(cx + d[0] * rx * k, cy + d[1] * ry * k, cz + d[2] * rz * k, d[0], d[1], d[2], 0.8, 0, heart, MAT.FOLIAGE, 1)); }
+    for (const f of F) this.i.push(ids[f[0]], ids[f[1]], ids[f[2]]);
+    const n = R < 0.8 ? 110 : R < 1.5 ? 210 : R < 2.6 ? 300 : 420, size = Math.sqrt(R * (tall ? Math.min(ry, R * 2) : R)) * (n > 400 ? 0.22 : n > 250 ? 0.27 : n > 150 ? 0.32 : 0.4);
+    for (let k = 0; k < n; k++) {
+      const d = dir(), [s, b] = swell(d), q = s * rng.r(0.84, 1.04);
+      const N = unit([d[0] * 0.7 + b[0] * 0.6 + rng.r(-0.18, 0.18), d[1] * 0.7 + b[1] * 0.6 + rng.r(-0.1, 0.25), d[2] * 0.7 + b[2] * 0.6 + rng.r(-0.18, 0.18)]);
+      const f = unit([d[0] + rng.r(-0.6, 0.6), d[1] + rng.r(-0.4, 0.7), d[2] + rng.r(-0.6, 0.6)]);
+      // they hang a little, or on a cypress point up
+      let a = [rng.r(-0.8, 0.8) + d[0] * 0.5, tall ? 1.3 : rng.r(-1, 0.4), rng.r(-0.8, 0.8) + d[2] * 0.5];
+      const o = a[0] * f[0] + a[1] * f[1] + a[2] * f[2];
+      a = unit([a[0] - f[0] * o, a[1] - f[1] * o, a[2] - f[2] * o]);
+      const len = size * rng.r(0.7, 1.25), t = rng.r(0.82, 1.16) * (0.86 + 0.2 * d[1]);
+      this.leaf([cx + d[0] * rx * q - a[0] * len * 0.4, cy + d[1] * ry * q - a[1] * len * 0.4, cz + d[2] * rz * q - a[2] * len * 0.4], f, a, len, len * 0.52, N, [col[0] * t * 1.04, col[1] * t, col[2] * t * 0.94], 1, 1);
+    }
+  }
+
+  // A round branch or trunk through the points, as thick as radii says at each.
+  limb(pts, radii, col, seg = 7) {
+    let u = null, s = 0, was = null;
+    for (let k = 0; k < pts.length; k++) {
+      const a = pts[Math.max(0, k - 1)], b = pts[Math.min(pts.length - 1, k + 1)], d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], dl = Math.hypot(d[0], d[1], d[2]) || 1;
+      for (let q = 0; q < 3; q++) d[q] /= dl;
+      if (!u) u = Math.abs(d[1]) > 0.9 ? [1, 0, 0] : [d[2], 0, -d[0]];
+      const o = u[0] * d[0] + u[1] * d[1] + u[2] * d[2];
+      u = [u[0] - d[0] * o, u[1] - d[1] * o, u[2] - d[2] * o];
+      const ul = Math.hypot(u[0], u[1], u[2]) || 1;
+      u = [u[0] / ul, u[1] / ul, u[2] / ul];
+      const v = [d[1] * u[2] - d[2] * u[1], d[2] * u[0] - d[0] * u[2], d[0] * u[1] - d[1] * u[0]];
+      if (k) s += Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1], pts[k][2] - pts[k - 1][2]);
+      const ring = [];
+      for (let q = 0; q <= seg; q++) {
+        const t = (q / seg) * 6.283185, c = Math.cos(t), e = Math.sin(t), n = [u[0] * c + v[0] * e, u[1] * c + v[1] * e, u[2] * c + v[2] * e], r = radii[k];
+        ring.push(this._v(pts[k][0] + n[0] * r, pts[k][1] + n[1] * r, pts[k][2] + n[2] * r, n[0], n[1], n[2], (q / seg) * 6.2832 * radii[0], s, col, MAT.BARK, 0));
+      }
+      if (was) for (let q = 0; q < seg; q++) this.i.push(was[q], was[q + 1], ring[q], was[q + 1], ring[q + 1], ring[q]);
+      was = ring;
+    }
+  }
+
+  // Cloth: P(s, t) gives the point s across and t down, both 0..1. Seen from both
+  // sides and shaded smoothly. A fourth value, -1..1, says how far out the fold stands:
+  // indoors there is little light from the side to show it. tint(s, t) -> colour.
+  cloth(P, nu, nv, wide, tint) {
+    const G = [], N = [], at = (i, j) => G[j * (nu + 1) + i];
+    for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) G.push(P(i / nu, j / nv));
+    for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
+      const a = at(Math.max(0, i - 1), j), b = at(Math.min(nu, i + 1), j), c = at(i, Math.max(0, j - 1)), d = at(i, Math.min(nv, j + 1));
+      const x = b[0] - a[0], y = b[1] - a[1], z = b[2] - a[2], p = d[0] - c[0], q = d[1] - c[1], r = d[2] - c[2];
+      const n = [y * r - z * q, z * p - x * r, x * q - y * p], l = Math.hypot(n[0], n[1], n[2]) || 1;
+      N.push([n[0] / l, n[1] / l, n[2] / l]);
+    }
+    for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
+      const col = tint((i + 0.5) / nu, (j + 0.5) / nv);
+      for (const s of [1, -1]) {
+        const [a, b, c, d] = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]].map(([x, y]) => { const p = at(x, y), n = N[y * (nu + 1) + x], k = 1 - s * 0.34 * p[3]; return this._v(p[0], p[1], p[2], n[0] * s, n[1] * s, n[2] * s, (x / nu) * wide, y / nv, [col[0] * k, col[1] * k, col[2] * k], MAT.CLOTH, 0); });
+        if (s > 0) this.i.push(a, b, c, a, c, d); else this.i.push(a, c, b, a, d, c);
+      }
     }
   }
 

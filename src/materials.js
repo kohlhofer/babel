@@ -70,7 +70,10 @@ void main(){
   vec3 p=position;
   if(aMat.x>3.5 && aMat.x<4.5){
     float k=sin(uTime*.6+p.z*.21+p.y*.13)+sin(uTime*.37+p.x*.17);
-    p.x+=k*.12; p.z+=k*.08;
+    // uv.x: how freely it moves here; a rooted end stays where it is
+    k+=.5*sin(uTime*2.3+p.x*1.7+p.z*1.3+uv.y*1.5);
+    float free=aMat.y>.5 ? uv.x : 0.;
+    p.x+=k*.1*free; p.z+=k*.07*free;
   }
   vP=p; vN=normal; vUv=uv; vC=color; vM=aMat;
   vec4 mv=viewMatrix*modelMatrix*vec4(p,1.);
@@ -140,12 +143,6 @@ void main(){
   int m=int(vM.x+.5);
   vec3 alb=vC; vec3 emis=vec3(0.);
   vec3 N=normalize(vN);
-  if(m==4 && vM.y>.5){
-    // leaves: the round mass is cut into sprays, coarser as it recedes
-    float lz=max(1.,exp2(floor(log2(max(vZ,1.)/22.))));
-    float lf=vnoise(vec2(vP.x+vP.z*.7,vP.y+vP.z*.35)*3.4/lz)*.6+vnoise(vec2(vP.z-vP.x*.5,vP.y*1.2-vP.x*.3)*6.1/lz)*.4;
-    if(lf<.4) discard;
-  }
   float wall=1.-abs(N.y);
   vec2 fw=fwidth(vUv);
   float mpp=max(fw.x,fw.y);
@@ -239,7 +236,18 @@ void main(){
     alb*=mix(1., .78+.4*hash21(vec2(pid,1.)), fd);
     alb*=1.-.45*(1.-smoothstep(0.,.1+fw.y/pw,min(pf,1.-pf)))*fd;
   }
-  if(m==4){ alb*=.62+.76*vnoise(vP.xz*.9+vP.y*.7); }
+  if(m==4){ alb*=.74+.52*vnoise(vP.xz*.9+vP.y*.7); }
+  if(m==10){
+    // bark: furrows that run up the limb and wander
+    float fd=1.-smoothstep(.03,.12,mpp), b=vnoise(vec2(vUv.x*13.+1.6*vnoise(vUv*vec2(2.,1.3)),vUv.y*1.5));
+    alb*=mix(.92,1.12-.5*smoothstep(.5,.78,b),fd);
+    alb=mix(alb,vec3(.2,.23,.12),.4*smoothstep(.5,.8,vnoise(vP.xz*.8+vP.y*.45)));
+  }
+  if(m==11){
+    // cloth: bleached above, stained from the hem up
+    alb*=.86+.26*vnoise(vP.xz*.7+vP.y*.5);
+    alb*=1.-.34*smoothstep(.35,1.,vUv.y+.35*(vnoise(vec2(vUv.x*1.6,vUv.y*2.))-.5));
+  }
   if(m==6){ emis=vC*vM.y*(uDay+vec3(.8,.95,1.2)*uFlash); alb=vec3(0.); }
   if(m==7){
     float fd=1.-smoothstep(.2,.6,fw.y/.7);
@@ -264,6 +272,8 @@ void main(){
     alb=mix(alb,vec3(.86,.9,.96),deep*in0*smoothstep(.35,.7,N.y)*uSnow*.92);
   }
   vec3 col=alb*lighting(vP,N)+emis;
+  // leaves, blades and thin cloth let some of the sun through
+  if((m==4 && vM.y>.5) || m==11) col+=alb*uKeyCol*sunlit(vP,-N)*(m==4 ? vec3(.5,.55,.2) : vec3(.36,.32,.26));
   if(pool>0.){
     vec3 V=normalize(uCam-vP); vec2 rp=vec2(vnoise(vP.xz*9.+uTime*2.3),vnoise(vP.xz*9.-uTime*2.1))-.5;
     vec3 Nw=normalize(vec3(rp.x*.14,1.,rp.y*.14)), Rf=reflect(-V,Nw);
@@ -287,7 +297,10 @@ void main(){
 #endif
   }
   o0=haze(vP,col);
-  o1=vec4(N,vZ);
+  // the length of the normal tells the plate how to draw this: 1 stone, 1.5 bark and
+  // cloth, 2 leaves in a mass, 7 single blades and tendrils: so far up that
+  // a pixel they only graze still counts as theirs
+  o1=vec4(N*(m>=10 ? 1.5 : m==4 ? (vM.y>1.5 ? 7. : 1.+vM.y) : 1.),vZ);
 #ifdef WATER
   o0.a=.56; o1=vec4(0.,1.,0.,vZ);
 #endif

@@ -102,7 +102,7 @@ float strokes(vec3 P, vec3 r, vec3 n, float d, vec3 a, float period, float w){
 }
 void main(){
   vec2 px=1./uRes;
-  vec4 nd=texture(tN,vUv); float d=nd.a; vec3 n=nd.xyz;
+  vec4 nd=texture(tN,vUv); float d=nd.a; float soft=length(nd.xyz); vec3 n=nd.xyz/max(soft,1.);
   vec4 cf=texture(tC,vUv); vec3 c=cf.rgb; float fog=clamp(cf.a,0.,1.);
   bool sky=d>9e4;
 
@@ -110,10 +110,17 @@ void main(){
   vec2 o1=px*uScale*mix(1.15,.7,smoothstep(4.,70.,d));
   vec4 a=texture(tN,vUv+vec2(o1.x,0.)), b=texture(tN,vUv-vec2(o1.x,0.));
   vec4 u=texture(tN,vUv+vec2(0.,o1.y)), w=texture(tN,vUv-vec2(0.,o1.y));
+  // what grew or hangs is drawn with a lighter hand than what was built (see materials.js)
+  vec4 ls=vec4(length(a.xyz),length(b.xyz),length(u.xyz),length(w.xyz));
+  a.xyz/=max(ls.x,1.); b.xyz/=max(ls.y,1.); u.xyz/=max(ls.z,1.); w.xyz/=max(ls.w,1.);
+  float grown=max(soft,max(max(ls.x,ls.y),max(ls.z,ls.w))), within=min(soft,min(min(ls.x,ls.y),min(ls.z,ls.w)));
+  float leafy=smoothstep(1.5,1.9,grown), inside=smoothstep(1.5,1.9,within), hand=grown<2. ? 1.5-.5*max(grown,1.) : mix(.5,.08,smoothstep(2.,2.7,grown));
   float dmin=min(min(min(a.a,b.a),min(u.a,w.a)),d);
   float ed=smoothstep(.014,.06,(abs(a.a+b.a-2.*d)+abs(u.a+w.a-2.*d))/max(dmin,.5));
   float en=smoothstep(.18,.8,(1.-dot(a.xyz,b.xyz))+(1.-dot(u.xyz,w.xyz)));
   if(sky) en=0.;
+  en*=1.-leafy*mix(1.,.55,inside*(1.-smoothstep(8.,40.,d))); // leaf from leaf, close by only
+  ed*=1.-.8*inside*smoothstep(6.,30.,d);
   float edge=max(ed,en*.85);
 
   // where stone meets stone
@@ -129,6 +136,7 @@ void main(){
     }
     ao=mix(clamp(1.-occ/12.*2.3,0.,1.),1.,fog);
   }
+  ao=mix(ao,1.,.45*smoothstep(1.5,1.9,soft));
   c*=mix(vec3(.13,.15,.21),vec3(1.),ao);
 
   vec3 shaft=texture(tV,vUv).rgb; shaft/=1.+.45*lum(shaft); vec3 glow=texture(tG,vUv).rgb;
@@ -150,15 +158,15 @@ void main(){
     float quiet=(1.-.94*smoothstep(.0,.75,fog))*(1.-veil*.75);
     float h1=strokes(P,r,n,d,vec3(.38,.83,.41),4.6*uScale,smoothstep(.42,.94,D)*.5);
     float h2=strokes(P,r,n,d,vec3(-.66,.42,.62),4.6*uScale,smoothstep(.68,1.,D)*.46);
-    inkAmt=max(h1*.52,h2*.44)*quiet;
-    float el=edge*(1.-fog*.93)*mix(.92,.34,smoothstep(12.,260.,d))*mix(1.,.6,smoothstep(.55,.95,l))*(1.-veil*.5);
+    inkAmt=max(h1*.52,h2*.44)*quiet*(1.-.85*smoothstep(1.5,1.9,soft)); // no ruled lines on leaves
+    float el=edge*(1.-fog*.93)*mix(.92,.34,smoothstep(12.,260.,d))*mix(1.,.6,smoothstep(.55,.95,l))*(1.-veil*.5)*hand;
     inkAmt=max(inkAmt,el);
   } else {
     // the sky is ruled in long level lines that thicken under the clouds
     vec3 r=normalize(ray(vUv)); float y=asin(clamp(r.y,-1.,1.))*uProj/(5.*uScale);
     y+=.8*vnoise(vec2(atan(r.z,r.x)*26.,y*.07));
     float f=abs(fract(y)-.5)*2.; inkAmt=smoothstep(.0,.34,smoothstep(.3,.95,D)*.62-f)*.3*(1.-uNight*.6);
-    inkAmt=max(inkAmt,edge*.7);
+    inkAmt=max(inkAmt,edge*.7*hand);
   }
   inkAmt*=uInk;
 

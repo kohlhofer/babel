@@ -9,7 +9,7 @@ const seed = parseInt(process.argv[2] || '1', 10), want = parseInt(process.argv[
 const kinds = (process.argv[4] || 'hall,city,garden,stairhall,works,cistern,summit,exterior,well,spiral,vault,gallery,canyon,loggia').split(',');
 Error.stackTraceLimit = 14;
 let pieces = [], depth = 0;
-for (const fn of ['quad', 'tri', 'box', 'cyl', 'roof', 'arch', 'wall', 'sweep', 'blob', 'beam', 'chunk', 'lathe']) {
+for (const fn of ['quad', 'tri', 'box', 'cyl', 'roof', 'arch', 'wall', 'sweep', 'blob', 'beam', 'chunk', 'lathe', 'crown', 'limb', 'cloth']) {
   const make = Geo.prototype[fn];
   Geo.prototype[fn] = function (...a) {
     const v = this.nv, i = this.i.length;
@@ -37,7 +37,7 @@ Room.prototype.finalize = function (...args) {
     }
     // what touches what
     const root = (q) => { while (q.up !== -1) { if (q.up.up !== -1) q.up = q.up.up; q = q.up; } return q; };
-    const E = 0.13, gap = (a, b) => (a.mat === MAT.WOOD || b.mat === MAT.WOOD ? 0.3 : E), touch = (a, b, e = gap(a, b)) => a.b[0] < b.b[3] + e && a.b[3] > b.b[0] - e && a.b[1] < b.b[4] + e && a.b[4] > b.b[1] - e && a.b[2] < b.b[5] + e && a.b[5] > b.b[2] - e;
+    const E = 0.13, gap = (a, b) => ([MAT.WOOD, MAT.BARK].includes(a.mat) || [MAT.WOOD, MAT.BARK].includes(b.mat) ? 0.3 : E), touch = (a, b, e = gap(a, b)) => a.b[0] < b.b[3] + e && a.b[3] > b.b[0] - e && a.b[1] < b.b[4] + e && a.b[4] > b.b[1] - e && a.b[2] < b.b[5] + e && a.b[5] > b.b[2] - e;
     const join = (a, b) => { const x = root(a), y = root(b); if (x !== y) x.up = y; };
     const CELL = 8, grid = new Map(), key = (x, y, z) => (x + 512) * 1048576 + (y + 512) * 1024 + (z + 512), big = L.filter((q) => q.size > 48), small = L.filter((q) => q.size <= 48);
     for (const q of small) for (let x = Math.floor((q.b[0] - 0.3) / CELL); x <= (q.b[3] + 0.3) / CELL; x++) for (let y = Math.floor((q.b[1] - 0.3) / CELL); y <= (q.b[4] + 0.3) / CELL; y++) for (let z = Math.floor((q.b[2] - 0.3) / CELL); z <= (q.b[5] + 0.3) / CELL; z++) {

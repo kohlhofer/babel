@@ -21,7 +21,7 @@ if (TRACE) {
     };
   }
 }
-const LOOSE = new Set([MAT.FOLIAGE, MAT.WOOD, MAT.EMISSIVE, MAT.ROOF, MAT.BUILDING]);
+const LOOSE = new Set([MAT.FOLIAGE, MAT.WOOD, MAT.BARK, MAT.CLOTH, MAT.EMISSIVE, MAT.ROOF, MAT.BUILDING]);
 let bad = 0;
 
 // triangles that cross the opening within arm's reach of the wall, on either side of its face

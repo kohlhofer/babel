@@ -5,7 +5,8 @@ import { clamp, lerp, mulc, mixc } from '../rng.js';
 import { VOID, opening, facade, facadeBetween, moulding, plinth, parapet, portalFrame, ringArch, column } from './arch.js';
 import { scaffold, shack, tarp, rubble, leavings } from './ruin.js';
 import { hourSky } from '../climate.js';
-export { column, scaffold, shack, tarp, rubble };
+import { tree, snag, tuft, cypress, vines, strand, hang } from './soft.js';
+export { column, scaffold, shack, tarp, rubble, tree, snag, tuft, cypress, vines };
 
 // The way leads up the tower, nearly always.
 export const upward = (rng) => (rng.chance(0.92) ? 1 : -1);
@@ -448,7 +449,7 @@ export function road(R, pts, o = {}) {
               g.box(x - 5, yR, zo - 3.4, x + 5, yR + 0.8, zo + 3.4, R.trim, MAT.MASONRY);
               if (rng.chance(0.6)) tree(R, x + rng.r(-1.5, 1.5), yR + 0.8, zo, rng.r(0.7, 0.9));
               else snag(R, x, yR + 0.8, zo, 0.8);
-              for (let v = 0; v < 5; v++) g.box(x - 5 + v * 2.2, yR - 1.4 - rng.r(2, 7), z1 - 0.05, x - 4.2 + v * 2.2, yR - 1.4, z1 + 0.05, [0.22, 0.4, 0.2], MAT.FOLIAGE);
+              for (let v = 0; v < 5; v++) { const d = rng.r(2, 7); for (const o of [0.1, 0.4, 0.75]) strand(g, [x - 5 + v * 2.2 + o, yR - 1.4, z1 + 0.06], d * (1 - Math.abs(o - 0.4)), [0, 0, 1], [0.2, 0.31, 0.14]); }
             } else if (kind === 1) {
               blocks(R, x - 2, yR, zo - sd * 2, rng.i(3, 7));
               if (rng.chance(0.55)) scaffold(R, x + 2.5, yR, zo + sd * 1.5, 4.5, 4.5, rng.r(7, 13));
@@ -511,71 +512,6 @@ export function aisleRoute(rng, ei, lo, hi, jA, jB) {
 export function panel(g, p0, p1, p2, p3, col, mat = MAT.SMOOTH, aux = 0) {
   g.quad(p0, p1, p2, p3, col, mat, aux);
   g.quad(p1, p0, p3, p2, col, mat, aux);
-}
-
-// A tree that has had the place to itself: leaning, open, its limbs showing.
-export function tree(R, x, y, z, s = 1, green = null) {
-  const g = R.g, rng = R.rng;
-  const gc = green || [rng.r(0.2, 0.3), rng.r(0.29, 0.37), rng.r(0.12, 0.18)], bark = [0.2, 0.16, 0.12];
-  const th = rng.r(4, 7) * s, lx = rng.r(-1, 1) * s, lz = rng.r(-1, 1) * s, K = [x + lx, y + th, z + lz];
-  g.beam([x, y - 0.3, z], [x + lx * 0.3, y + th * 0.5, z + lz * 0.3], 0.42 * s, bark, MAT.WOOD, 0.32 * s);
-  g.beam([x + lx * 0.3, y + th * 0.5, z + lz * 0.3], K, 0.32 * s, bark, MAT.WOOD, 0.24 * s);
-  const n = rng.i(4, 6), a0 = rng.r(0, 6.28);
-  for (let k = 0; k < n; k++) {
-    const a = a0 + (k / n) * 6.28 + rng.r(-0.4, 0.4), l = rng.r(1.8, 3.3) * s, up = rng.r(0.6, 3.4) * s;
-    const p = [K[0] + Math.cos(a) * l, K[1] + up, K[2] + Math.sin(a) * l];
-    g.beam(K, p, 0.17 * s, bark, MAT.WOOD, 0.05 * s);
-    if (rng.chance(0.16)) continue;
-    const r = rng.r(1.2, 2.1) * s;
-    g.blob(p[0], p[1] + r * 0.2, p[2], r, r * rng.r(0.55, 0.8), r, mulc(gc, rng.r(0.8, 1.15)), MAT.FOLIAGE, 0, rng, s > 1.2 ? 1 : 0);
-  }
-}
-
-// A dead one.
-export function snag(R, x, y, z, s = 1) {
-  const g = R.g, rng = R.rng, bark = [0.3, 0.27, 0.23];
-  const grow = (p, d, l, t, n) => {
-    const q = [p[0] + d[0] * l, p[1] + d[1] * l, p[2] + d[2] * l];
-    g.beam(p, q, t, bark, MAT.WOOD, t * 0.62);
-    if (n > 0) for (let k = rng.i(2, 3); k > 0; k--) {
-      const e = [d[0] + rng.r(-0.8, 0.8), d[1] * 0.8 + rng.r(-0.1, 0.4), d[2] + rng.r(-0.8, 0.8)], m = Math.hypot(e[0], e[1], e[2]) || 1;
-      grow(q, [e[0] / m, e[1] / m, e[2] / m], l * rng.r(0.5, 0.75), t * 0.58, n - 1);
-    }
-  };
-  grow([x, y - 0.2, z], [rng.r(-0.15, 0.15), 1, rng.r(-0.15, 0.15)], rng.r(3, 4.6) * s, 0.3 * s, 3);
-}
-
-// Grass in a joint.
-export function tuft(R, x, y, z, s = 1) {
-  const g = R.g, rng = R.rng, c = [rng.r(0.24, 0.36), rng.r(0.28, 0.36), rng.r(0.12, 0.18)];
-  for (let k = 0; k < 9; k++) {
-    const a = rng.r(0, 6.28), w = 0.05 * s, h = rng.r(0.18, 0.5) * s, ox = Math.cos(a) * w, oz = Math.sin(a) * w, lx = rng.r(-0.3, 0.3) * s, lz = rng.r(-0.3, 0.3) * s;
-    const px = x + rng.r(-0.3, 0.3) * s, pz = z + rng.r(-0.3, 0.3) * s;
-    g.tri([px - ox, y, pz - oz], [px + ox, y, pz + oz], [px + lx, y + h, pz + lz], c, MAT.FOLIAGE); g.tri([px + ox, y, pz + oz], [px - ox, y, pz - oz], [px + lx, y + h, pz + lz], c, MAT.FOLIAGE);
-  }
-}
-
-// Tall slim cypress, gone thin.
-export function cypress(R, x, y, z, s = 1) {
-  const g = R.g, rng = R.rng, h = rng.r(8, 15) * s, c = [0.15, 0.23, 0.14];
-  g.beam([x, y - 0.2, z], [x, y + h * 0.9, z], 0.16 * s, [0.2, 0.16, 0.12], MAT.WOOD, 0.04 * s);
-  for (let k = 0; k < 4; k++) if (!rng.chance(0.12)) { const t = k / 4, r = (1.35 - t * 0.95) * s; g.blob(x + rng.r(-0.15, 0.15), y + h * (0.24 + t * 0.7), z, r, h * 0.17, r, mulc(c, rng.r(0.8, 1.2)), MAT.FOLIAGE, 0, rng, 0); }
-}
-
-// Hanging vines along an edge from a to b, dropping up to `drop`.
-export function vines(R, a, b, drop, density = 0.6) {
-  const g = R.g, rng = R.rng;
-  const len = Math.hypot(b[0] - a[0], b[2] - a[2]);
-  const n = Math.round(len * density);
-  for (let k = 0; k < n; k++) {
-    const t = rng.f();
-    const x = lerp(a[0], b[0], t), y = lerp(a[1], b[1], t), z = lerp(a[2], b[2], t);
-    const d = drop * rng.r(0.15, 1) * rng.f();
-    const w = rng.r(0.3, 1.1);
-    const dx = ((b[0] - a[0]) / (len || 1)) * w, dz = ((b[2] - a[2]) / (len || 1)) * w;
-    const c = rng.chance(0.3) ? [rng.r(0.3, 0.36), rng.r(0.25, 0.29), 0.17] : [rng.r(0.15, 0.24), rng.r(0.24, 0.34), rng.r(0.1, 0.16)];
-    panel(g, [x - dx, y - d, z - dz], [x + dx, y - d * rng.r(0.8, 1), z + dz], [x + dx, y, z + dz], [x - dx, y, z - dz], c, MAT.FOLIAGE);
-  }
 }
 
 // A stack of dressed blocks waiting to be set.
@@ -763,11 +699,8 @@ export function banner(R, x, y, z, w, h, yaw = 0, col = null) {
   g.rotZ(rng.chance(0.4) ? rng.r(-0.3, 0.3) : 0);
   g.box(-w / 2 - 0.4, -0.25, -0.15, w / 2 + 0.4, 0.05, 0.15, IRON, MAT.SMOOTH);
   for (const s of [-1, 1]) g.beam([s * w * 0.4, -0.1, 0], [s * w * 0.4, -0.1, -3], 0.08, IRON, MAT.SMOOTH); // held off the wall on two irons
-  const n = 5, full = h * rng.r(0.4, 1);
-  for (let k = 0; k < n; k++) {
-    if (rng.chance(0.12)) continue;
-    const a = -w / 2 + (w * k) / n, b = a + w / n, la = full * rng.r(0.45, 1), lb = full * rng.r(0.45, 1), za = 0.25 * Math.sin(k * 2.1), zb = 0.25 * Math.sin((k + 1) * 2.1);
-    panel(g, [a, -la, za * 2], [b, -lb, zb * 2], [b, -0.12, zb * 0.4], [a, -0.12, za * 0.4], k === 2 ? mulc(c, 0.65) : c);
-  }
+  const n = 5, full = h * rng.r(0.4, 1), len = [];
+  for (let k = 0; k < n; k++) { if (rng.chance(0.12)) len.push(full * 0.3); else len.push(full * rng.r(0.45, 1), full * rng.r(0.45, 1)); }
+  hang(g, [-w / 2, -0.12, 0], [w / 2, -0.12, 0], len, 0.2, (s) => (s > 0.4 && s < 0.6 ? mulc(c, 0.65) : c));
   g.pop();
 }
