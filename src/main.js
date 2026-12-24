@@ -8,6 +8,7 @@ import { wobble, clamp } from './rng.js';
 import { Sound } from './sound.js';
 import { AHEAD } from './walk.js';
 import { SunShadow } from './shadow.js';
+import { Controls } from './controls.js';
 
 const params = new URLSearchParams(location.search);
 const canvas = document.getElementById('c');
@@ -88,35 +89,54 @@ resize();
 }
 
 // ---- the traveller's gaze
-const gaze = { yaw: 0, pitch: 0, roll: 0, userYaw: 0, userPitch: 0, tYaw: 0, tPitch: 0, idle: 99, init: false, fov: 70 };
+const gaze = { yaw: 0, pitch: 0, roll: 0, userYaw: 0, userPitch: 0, tYaw: 0, tPitch: 0, idle: 99, init: false, fov: 70, toYaw: 0, toPitch: 0 };
 let speedScale = params.has('still') ? 0 : 1;
-let paused = false, held = false, holdTimer = 0;
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const sound = new Sound();
 world.onStep = (s) => sound.step(s);
 const happen = new Happenings(seed, (what, how) => sound.happen(what, how));
 let awe = 0;
 
-function pointer(x, y) {
-  gaze.tYaw = -(x / window.innerWidth - 0.5) * 1.9;
-  gaze.tPitch = -(y / window.innerHeight - 0.5) * 1.1;
-  gaze.idle = 0;
+// Whoever comes walks for themselves. Asked to, or left alone, the walker goes
+// back to the way and is led along it, and any touch hands the walk back.
+const LEFT_ALONE = 30; // seconds
+const led = inPlace || params.has('auto') || params.has('still');
+let handover = 9; // seconds since the gaze last changed hands
+function take() {
+  if (!started || (world.foot.on && !world.foot.home)) return;
+  world.foot.leave();
+  handover = 0;
+  gaze.userYaw = gaze.userPitch = gaze.tYaw = gaze.tPitch = 0;
+  gaze.toYaw = gaze.yaw; gaze.toPitch = gaze.pitch;
 }
-window.addEventListener('pointermove', (e) => pointer(e.clientX, e.clientY));
-// press and hold to stand still for as long as you like
-window.addEventListener('pointerdown', () => { sound.start(); clearTimeout(holdTimer); holdTimer = setTimeout(() => { held = true; }, 220); });
-for (const e of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(e, () => { clearTimeout(holdTimer); held = false; });
+function lead() {
+  if (!world.foot.on || world.foot.home) return;
+  world.foot.home = true;
+  handover = 0;
+  controls.release();
+  controls.still();
+}
+let started = false;
+const controls = new Controls(canvas, () => { sound.start(); take(); }); // no sound before somebody has touched something
+
+// led along, one can still look about
+window.addEventListener('pointermove', (e) => {
+  if (world.foot.on) return;
+  gaze.tYaw = -(e.clientX / window.innerWidth - 0.5) * 1.9;
+  gaze.tPitch = -(e.clientY / window.innerHeight - 0.5) * 1.1;
+  gaze.idle = 0;
+});
 window.addEventListener('keydown', (e) => {
   sound.start();
-  if (e.key === ' ') { paused = !paused; e.preventDefault(); }
-  else if (e.key === 'ArrowUp') speedScale = clamp(speedScale * 1.5 || 0.5, 0, 12);
-  else if (e.key === 'ArrowDown') speedScale = clamp(speedScale / 1.5, 0.1, 12);
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === ' ') { e.preventDefault(); if (e.repeat) return; if (world.foot.on && !world.foot.home) lead(); else take(); }
+  else if (e.key === '+' || e.key === '=') speedScale = clamp(speedScale * 1.5 || 0.5, 0, 12);
+  else if (e.key === '-') speedScale = clamp(speedScale / 1.5, 0.1, 12);
   else if (e.key === 'f') { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.(); }
   else if (e.key === 'i') look.uInk.value = look.uInk.value > 0.5 ? 0 : 1;
   else if (e.key === 'm') sound.toggle();
   else if (e.key === 'l') logEl.classList.toggle('on');
 });
-canvas.addEventListener('dblclick', () => { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.(); });
 
 const P = { x: 0, y: 0, z: 0 }, A = { x: 0, y: 0, z: 0 };
 const angDiff = (a, b) => {
@@ -130,29 +150,41 @@ let simTime = 0;
 function step(dt) {
   simTime += dt;
   shared.uTime.value = simTime % 10000;
-  world.update(dt, paused || held ? 0 : speedScale);
+  const foot = world.foot, [side, ahead] = controls.walk(dt), [turnX, turnY] = controls.look();
+  handover += dt;
+  if (foot.on && !foot.home) {
+    gaze.toYaw += turnX; gaze.toPitch = clamp(gaze.toPitch + turnY, -1.45, 1.45);
+    const c = Math.cos(gaze.toYaw), s = Math.sin(gaze.toYaw);
+    foot.want.x = c * side - s * ahead; foot.want.z = -s * side - c * ahead; foot.want.run = controls.run;
+    if (controls.idle > LEFT_ALONE) lead();
+  }
+  world.update(dt, speedScale);
+  const free = foot.on && !foot.home;
   world.pos(world.u, P);
   world.pos(world.advance(world.u, AHEAD), A);
   const at = world.attr(world.u);
   const dx = A.x - P.x, dy = A.y - P.y, dz = A.z - P.z;
   let yawT = gaze.yaw, pitchT = 0;
-  if (dx * dx + dz * dz > 0.01) {
+  if (foot.on) { if (Math.hypot(foot.v.x, foot.v.z) > 0.2) yawT = Math.atan2(-foot.v.x, -foot.v.z); } else if (dx * dx + dz * dz > 0.01) {
     yawT = Math.atan2(-dx, -dz);
     pitchT = Math.atan2(dy, Math.hypot(dx, dz));
   }
-  gaze.idle = held ? 0 : gaze.idle + dt;
+  gaze.idle += dt;
   awe += (at.awe - awe) * (1 - Math.exp(-dt * 0.8));
   const k = gaze.idle > 5 ? 0 : 1;
   gaze.userYaw += (gaze.tYaw * k - gaze.userYaw) * Math.min(1, dt * 1.6);
   gaze.userPitch += (gaze.tPitch * k - gaze.userPitch) * Math.min(1, dt * 1.6);
-  const yawGoal = yawT + at.yaw + wobble(simTime, 1) * 0.55 * at.wander + gaze.userYaw;
-  const pitchGoal = clamp(pitchT * 0.75 + at.pitch + (wobble(simTime, 2) * 0.22 + 0.07) * at.wander - 0.13 * at.rough * (1 - awe) + (world.currentRoom.tone.open ? 0.04 : 0.2) * awe + gaze.userPitch, -1.45, 1.45);
+  const bent = foot.on ? 0 : 1; // what the way has to show counts only on the way
+  const yawGoal = free ? gaze.toYaw : yawT + at.yaw * bent + wobble(simTime, 1) * 0.55 * at.wander + gaze.userYaw;
+  const pitchGoal = free ? gaze.toPitch : clamp(pitchT * 0.75 + at.pitch * bent + (wobble(simTime, 2) * 0.22 + 0.07) * at.wander - 0.13 * at.rough * (1 - awe) + (world.currentRoom.tone.open ? 0.04 : 0.2) * awe + gaze.userPitch, -1.45, 1.45);
   if (!gaze.init) { gaze.yaw = yawGoal; gaze.pitch = pitchGoal; gaze.init = true; }
-  const f = 1 - Math.exp(-dt * 1.5);
-  const dyaw = angDiff(yawGoal, gaze.yaw) * f;
+  // one's own eyes answer at once; being led, they come round slowly at first
+  const f = 1 - Math.exp(-dt * (free ? 28 : 1.5 * clamp(handover / 3, 0, 1)));
+  let dyaw = angDiff(yawGoal, gaze.yaw) * f;
+  if (!free && handover < 8) dyaw = clamp(dyaw, -1.1 * dt, 1.1 * dt);
   gaze.yaw += dyaw;
   gaze.pitch += (pitchGoal - gaze.pitch) * f;
-  const rollGoal = clamp((-dyaw / Math.max(dt, 1e-3)) * 0.06, -0.03, 0.03);
+  const rollGoal = free ? 0 : clamp((-dyaw / Math.max(dt, 1e-3)) * 0.06, -0.03, 0.03);
   gaze.roll += (rollGoal - gaze.roll) * Math.min(1, dt * 1.5);
   // breath, and the ground when it moves
   const rest = 1 - world.gait, br = Math.sin(simTime * 1.35) * (0.0022 + 0.003 * rest), sh = calm ? 0 : happen.shake;
@@ -230,7 +262,7 @@ function frame(now) {
   fade = Math.min(1, fade + dt / 3.5);
   look.uFade.value = fade * fade * (3 - 2 * fade);
   draw(dt);
-  sound.update(dt, world.attr(world.u), { night: look.uNight.value, air: world.currentRoom.climate.air, water: world.currentRoom.mirror !== null, awe, paused: paused || held });
+  sound.update(dt, world.attr(world.u), { night: look.uNight.value, air: world.currentRoom.climate.air, water: world.currentRoom.mirror !== null, awe, paused: false });
 
   frames++;
   fpsT += dt;
@@ -304,8 +336,10 @@ if (params.has('sheet')) {
   veil.classList.add('gone');
 } else {
   await world.ready;
+  started = true;
+  if (!led) { world.update(0, 1); step(0); take(); }
   requestAnimationFrame((t) => { last = t; frame(t); veil.classList.add('gone'); });
 }
 if (params.has('log')) logEl.classList.add('on');
 if (params.has('nt')) veil.style.display = 'none';
-window.__babel = { happen, plate, sound, world, renderer, camera, seed };
+window.__babel = { happen, plate, sound, world, renderer, camera, controls, gaze, seed };

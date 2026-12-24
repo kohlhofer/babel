@@ -16,6 +16,8 @@
       #veil h1 { font-weight: 400; font-size: clamp(28px, 6vw, 84px); letter-spacing: 0.55em; margin: 0 0 0 0.55em; }
       #veil p { font-style: italic; font-size: clamp(12px, 1.3vw, 17px); letter-spacing: 0.08em; opacity: 0.75; margin-top: 1.6em; }
       #veil small { position: absolute; bottom: 7vh; padding: 0 1em; font-size: clamp(11px, 1vw, 14px); letter-spacing: 0.08em; opacity: 0.55; }
+      .glass { display: none; }
+      @media (pointer: coarse) { .keys { display: none; } .glass { display: inline; } }
       #veil.gone { opacity: 0; }
       #log {
         position: fixed; left: 22px; bottom: 18px; color: #e9dfc9; opacity: 0; transition: opacity 1.2s;
@@ -28,7 +30,7 @@
   </head>
   <body>
     <canvas id="c"></canvas>
-    <div id="veil"><h1>BABEL</h1><p>no one now living has seen the top</p><small>click for sound &nbsp;·&nbsp; move to look &nbsp;·&nbsp; press and hold to stand still</small></div>
+    <div id="veil"><h1>BABEL</h1><p>no one now living has seen the top</p><small><span class="keys">click, then look with the mouse &nbsp;·&nbsp; W A S D to walk &nbsp;·&nbsp; space to be led</span><span class="glass">left thumb to walk &nbsp;·&nbsp; right thumb to look &nbsp;·&nbsp; rest, and be led</span></small></div>
     <div id="log"></div>
     <div id="err">This journey needs WebGL 2.</div>
     <script type="module" src="/src/main.js"></script>

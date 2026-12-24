@@ -6,7 +6,9 @@ import { clamp, lerp } from './rng.js';
 import { NPL, lightUniforms, stoneMaterial, birdMaterial } from './materials.js';
 import { SunShadow } from './shadow.js';
 import { Builder, Room } from './build.js';
-import { FIELDS } from './walk.js';
+import { FIELDS, DS } from './walk.js';
+import { Ground, WALLED } from './ground.js';
+import { Foot } from './foot.js';
 export { Room };
 
 const BIRD = [-0.9, 0, 0, 0, 0, 0.3, 0, 0, -0.3, 0.9, 0, 0, 0, 0, -0.3, 0, 0, 0.3];
@@ -53,6 +55,8 @@ class LiveRoom {
     this.stone = stoneMaterial(U);
     this.disposables.push(this.stone);
     this.shadow = null;
+    this.ground = new Ground(this.ground);
+    this.walled = false; // nothing behind it any more
     this.startle = { value: 0 }; // 0 at rest, 1 all of them up
     this.ready = false;
     this.shared = shared;
@@ -96,9 +100,13 @@ class LiveRoom {
       g.instanceCount = this.birds.length / 8;
       this.add(g, birdMaterial({ uCam: U.uCam, uFog: U.uFog, uTime: this.shared.uTime, uStartle: this.startle }));
     }
+    this.wall = this.wall.map((c) => { const m = this.add(meshGeometry(c), this.stone, true); m.visible = this.walled; return m; });
     this.water = this.birds = null;
     return (this.ready = true);
   }
+
+  // the room behind is gone, and so is the door to it
+  close() { this.walled = true; for (const m of this.wall) m.visible = true; }
 
   // per frame: place relative to the camera, pick the lights that matter
   frame(cam, lamps) {
@@ -155,7 +163,7 @@ export class World {
     this.asked = 0;
     this.nodes = [];
     this.base = 0; // nodes dropped from the front
-    this.u = 1.0;
+    this.u = 1 + Math.ceil((WALLED + 1.5) / DS); // clear of the stones that close the first door
     this.speed = 0;
     this.cam = { x: 0, y: 0, z: 0 };
     // the walker's own movement: how many steps so far, and where the eyes are with it
@@ -163,6 +171,8 @@ export class World {
     this.gait = 0;
     this.eye = { x: 0, y: 0, z: 0 };
     this.onStep = null;
+    this.off = { x: 0, y: 0, z: 0 }; // how far beside the way the walker still is, having come back to it
+    this.foot = new Foot(this);
     this.travelled = 0;
     // two lamps at most in the whole tower: the walker's, and somebody else's
     this.lamps = [0, 1].map(() => ({ x: 0, y: 0, z: 0, reach: 20, on: 0, c: [1, 0.56, 0.24] }));
@@ -200,6 +210,7 @@ export class World {
       this.nodes.push(n);
     }
     room.path = null;
+    if (!this.rooms.length) room.close();
     this.rooms.push(room);
   }
 
@@ -246,10 +257,10 @@ export class World {
     const v = this.speed, was = Math.floor(this.stride);
     if (v > 0.15) this.stride += Math.min(1.15 + 0.3 * v, 2.6) * Math.min(1, v / 0.8) * dt;
     this.gait += (Math.min(1, v / 1.4) - this.gait) * Math.min(1, dt * 3);
-    const i = Math.floor(this.u), a = this._n(i), b = this._n(i + 1), l = Math.hypot(b.x - a.x, b.z - a.z) || 1, p = this.stride;
+    const i = Math.floor(this.u), F = this.foot, a = F.on ? { x: 0, z: 0 } : this._n(i), b = F.on ? F.v : this._n(i + 1), l = Math.max(Math.hypot(b.x - a.x, b.z - a.z), F.on ? 0.5 : 1e-6), p = this.stride;
     const up = -0.018 * (1 + 0.7 * at.rough) * this.gait * Math.cos(2 * Math.PI * p), over = 0.016 * (1 + 0.9 * at.rough) * this.gait * Math.sin(Math.PI * p);
     this.eye.x = this.cam.x - ((b.z - a.z) / l) * over; this.eye.y = this.cam.y + up; this.eye.z = this.cam.z + ((b.x - a.x) / l) * over;
-    if (Math.floor(p) > was && this.onStep) this.onStep({ side: Math.floor(p) % 2 ? 1 : -1, speed: v, ...at });
+    if (Math.floor(p) > was && this.onStep) this.onStep({ side: Math.floor(p) % 2 ? 1 : -1, speed: v, ...at, surf: F.on ? F.under ?? at.surf : at.surf });
   }
 
   roomAfter(room) { return this.rooms.find((r) => r.serial === room.serial + 1) || null; }
@@ -259,22 +270,28 @@ export class World {
   }
   update(dt, speedScale) {
     const at = this.attr(this.u);
-    this.speed += (at.speed * speedScale - this.speed) * Math.min(1, dt * (speedScale ? 1.6 : 3));
-    const u0 = this.u;
-    this.u = this.advance(this.u, this.speed * dt);
-    if (this.u > u0) this.travelled += this.speed * dt;
-    this.pos(this.u, this.cam);
+    if (this.foot.on) this.foot.update(dt);
+    else {
+      this.speed += (at.speed * speedScale - this.speed) * Math.min(1, dt * (speedScale ? 1.6 : 3));
+      const u0 = this.u;
+      this.u = this.advance(this.u, this.speed * dt);
+      if (this.u > u0) this.travelled += this.speed * dt;
+      this.pos(this.u, this.cam);
+      const O = this.off, q = Math.exp(-dt * 1.5);
+      O.x *= q; O.y *= q; O.z *= q;
+      this.cam.x += O.x; this.cam.y += O.y; this.cam.z += O.z;
+    }
     this._walk(dt, at);
 
     // keep two rooms ahead of the traveller, and with a worker a third in hand
-    const curSerial = at.room, ahead = this.rooms[this.rooms.length - 1].serial - curSerial;
+    const curSerial = this._n(Math.floor(this.u)).room, ahead = this.rooms[this.rooms.length - 1].serial - curSerial;
     if (this.builder) { if (ahead < 2) this._buildHere(ahead < 1 ? 1e9 : 4); }
     else {
       if (ahead < 2) this._load(ahead < 1);
       if (this.asked - 1 - curSerial < 3) this._ask();
     }
     // forget what lies behind, one room a frame
-    if (this.rooms.length && this.rooms[0].serial < curSerial - 1) this.rooms.shift().dispose();
+    if (this.rooms.length && this.rooms[0].serial < curSerial - 1) { this.rooms.shift().dispose(); this.rooms[0].close(); }
     const keepFrom = curSerial - 1;
     let drop = 0;
     while (drop < this.nodes.length - 8 && this.nodes[drop].room < keepFrom && this.base + drop < Math.floor(this.u) - 4) drop++;

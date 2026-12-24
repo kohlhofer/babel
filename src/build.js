@@ -5,6 +5,7 @@ import { RNG, clamp, lerp } from './rng.js';
 import { chooseRoom } from './rooms/index.js';
 import { dress } from './rooms/ruin.js';
 import { lay, pack, AHEAD } from './walk.js';
+import { survey, walledUp } from './ground.js';
 import { Climate, weathered } from './climate.js';
 
 export class Room {
@@ -138,6 +139,10 @@ export class Room {
     out.box = this.shadowBox();
     out.tris = g.i.length / 3;
     out.chunks = g.pack();
+    out.ground = this.ground;
+    const wall = new Geo();
+    walledUp(wall, this.stone, Math.floor(out.seed * 1000));
+    out.wall = wall.pack();
     out.water = this.water ? this.water.pack() : null;
     out.birds = this.birds.length ? new Float32Array(this.birds) : null;
     out.flocks = this.flocks;
@@ -301,7 +306,7 @@ export class Builder {
       const def = chooseRoom(this.rng, this.history, this.next, this.opts, this.serial);
       const room = new Room(this.serial++, { ...this.next }, this.rng.fork(), def);
       room.climate = this.climate.next();
-      this.pending = { room, it: (function* () { yield* def.gen(room); yield* dress(room); yield* lay(room); if (!room.noAim) yield* aimRoom(room); })() };
+      this.pending = { room, it: (function* () { yield* def.gen(room); yield* dress(room); yield* lay(room); yield* survey(room); if (!room.noAim) yield* aimRoom(room); })() };
     }
     const t0 = performance.now(), { room, it } = this.pending;
     let done = false;
@@ -321,7 +326,8 @@ export class Builder {
 // Every buffer in a finished room, for handing over without a copy.
 export function buffersOf(room) {
   const b = [room.path.buffer];
-  for (const c of [...room.chunks, ...(room.water || [])]) b.push(c.p.buffer, c.n.buffer, c.u.buffer, c.c.buffer, c.m.buffer, c.i.buffer);
+  for (const c of [...room.chunks, ...room.wall, ...(room.water || [])]) b.push(c.p.buffer, c.n.buffer, c.u.buffer, c.c.buffer, c.m.buffer, c.i.buffer);
   if (room.birds) b.push(room.birds.buffer);
+  for (const a of Object.values(room.ground)) b.push(a.buffer);
   return b;
 }
